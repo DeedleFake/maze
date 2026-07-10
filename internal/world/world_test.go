@@ -250,7 +250,7 @@ func TestInvertAnimationTogglesSession(t *testing.T) {
 		t.Fatalf("InvertT=%v want 0 at start", w.InvertT())
 	}
 
-	// Mid animation: settled Invert still false; CameraUp Y in (-1, 1).
+	// Mid animation: settled Invert still false; Up is unit length (no zero snap).
 	w.Update(0.25, input.State{})
 	if w.Phase() != PhaseInverting {
 		t.Fatalf("mid-invert phase=%s", w.Phase())
@@ -258,9 +258,13 @@ func TestInvertAnimationTogglesSession(t *testing.T) {
 	if w.Invert() {
 		t.Fatal("Invert must not toggle until anim completes")
 	}
-	_, uy, _ := w.CameraUp()
+	ux, uy, uz := w.CameraUp()
 	if uy >= 1 || uy <= -1 {
 		t.Fatalf("mid-invert CameraUp Y=%v want in (-1,1)", uy)
+	}
+	mag := ux*ux + uy*uy + uz*uz
+	if mag < 0.99 || mag > 1.01 {
+		t.Fatalf("mid-invert CameraUp not unit: (%v,%v,%v) |u|²=%v", ux, uy, uz, mag)
 	}
 
 	// Finish
