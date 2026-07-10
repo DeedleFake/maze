@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	"maze/internal/input"
 	"maze/internal/maze"
 )
 
@@ -365,4 +366,82 @@ func abs32(v float32) float32 {
 		return -v
 	}
 	return v
+}
+
+func TestWorldToCellNearest(t *testing.T) {
+	// Centers at 0,2,4 for cellSize=2.
+	cx, cy := WorldToCell(0, 0, 2)
+	if cx != 0 || cy != 0 {
+		t.Fatalf("got %d,%d want 0,0", cx, cy)
+	}
+	cx, cy = WorldToCell(1.1, 0.9, 2)
+	if cx != 1 || cy != 0 {
+		t.Fatalf("got %d,%d want 1,0 (nearest to center 2,0 from 1.1? wait 1.1/2=0.55→1)", cx, cy)
+	}
+	cx, cy = WorldToCell(2, 2, 2)
+	if cx != 1 || cy != 1 {
+		t.Fatalf("got %d,%d want 1,1", cx, cy)
+	}
+	// Half-way: Round half away from zero / banker's? Go Round is half away from zero.
+	cx, cy = WorldToCell(1.0, 1.0, 2) // 0.5 → 1
+	if cx != 1 || cy != 1 {
+		t.Fatalf("half-cell Round: got %d,%d want 1,1", cx, cy)
+	}
+}
+
+func TestYawToDirCardinals(t *testing.T) {
+	cases := []struct {
+		yaw  float32
+		want maze.Dir
+	}{
+		{0, maze.South},
+		{DirYaw(maze.East), maze.East},
+		{DirYaw(maze.West), maze.West},
+		{DirYaw(maze.North), maze.North},
+		{float32(math.Pi / 4 / 2), maze.South}, // small east of south still south
+	}
+	for _, tc := range cases {
+		got := YawToDir(tc.yaw)
+		if got != tc.want {
+			t.Errorf("YawToDir(%v)=%v want %v", tc.yaw, got, tc.want)
+		}
+	}
+}
+
+func TestIsPlayControl(t *testing.T) {
+	if IsPlayControl(input.State{}, false) {
+		t.Fatal("empty")
+	}
+	if !IsPlayControl(input.State{Forward: true}, false) {
+		t.Fatal("forward")
+	}
+	if IsPlayControl(input.State{MouseMoved: true}, false) {
+		t.Fatal("mouse without mouseLook must not count")
+	}
+	if !IsPlayControl(input.State{MouseMoved: true}, true) {
+		t.Fatal("mouse with mouseLook")
+	}
+	if IsPlayControl(input.State{Quit: true, ToggleMap: true}, true) {
+		t.Fatal("quit/map alone must not count")
+	}
+}
+
+func TestUpdatePlayCollisionStops(t *testing.T) {
+	// Single sealed cell: walk forward into wall.
+	g := sealedGrid(1, 1)
+	g.Start = image.Pt(0, 0)
+	m := Spawn(g, 2, 0.5, 0.5)
+	m.Yaw = DirYaw(maze.East) // face east wall
+	m.Facing = maze.East
+	// Many frames of forward.
+	for i := 0; i < 60; i++ {
+		m.UpdatePlay(1.0/60, g, input.State{Forward: true}, false, false)
+	}
+	// East wall midplane at x=1; radius 0.4 → max X ≈ 0.6
+	if m.WorldPos.X > 0.65 {
+		t.Fatalf("play penetrated wall: X=%v", m.WorldPos.X)
+	}
+	if m.Phase != Idle {
+		t.Fatalf("phase=%v want Idle", m.Phase)
+	}
 }
