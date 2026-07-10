@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"os"
 
-	"maze/internal/config"
 	"maze/internal/assets"
+	"maze/internal/config"
 	"maze/internal/input"
+	"maze/internal/render"
 	"maze/internal/world"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
@@ -44,11 +45,19 @@ func main() {
 
 	res, err := assets.Load(textureDir())
 	if err != nil {
-		return err
+		fmt.Fprintf(os.Stderr, "maze: assets: %v\n", err)
+		os.Exit(1)
 	}
 	defer res.Unload()
 
 	w := world.New(cfg)
+
+	// Build static maze meshes once; rebuild only when maze seed changes.
+	models := render.BuildMazeModels(w.Maze(), w.GlobeFaces(), res, cfg.CellSize, cfg.WallThickness)
+	defer models.Unload()
+
+	// Fixed spawn camera until agent pose lands (PR 7).
+	pose := render.SpawnPose(w.Maze(), cfg.CellSize)
 
 	// WindowShouldClose is true on the window close button and on ESC
 	// (raylib default exit key). Later PRs may SetExitKey(0) and route
@@ -56,11 +65,22 @@ func main() {
 	for !rl.WindowShouldClose() {
 		dt := rl.GetFrameTime()
 		// Input sampling lands fully with platform/rlinput; empty State for now.
+		prevSeed := w.Maze().Seed
 		w.Update(dt, input.State{})
+
+		if w.Maze().Seed != prevSeed {
+			models.Unload()
+			models = render.BuildMazeModels(w.Maze(), w.GlobeFaces(), res, cfg.CellSize, cfg.WallThickness)
+			pose = render.SpawnPose(w.Maze(), cfg.CellSize)
+		}
+
+		cam := render.CameraFromWorld(w, pose, cfg.FOV)
 
 		rl.BeginDrawing()
 		rl.ClearBackground(rl.Black)
-		// Phase + wall height debug so the binary is visibly alive before 3D.
+		render.Draw(w, res, models, cam)
+
+		// Debug HUD (phase / wall height) until ui package lands.
 		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v",
 			w.Phase(), w.WallHeight(), w.Maze().Seed, w.Invert())
 		rl.DrawText(line, 16, 16, 20, rl.RayWhite)
@@ -70,7 +90,6 @@ func main() {
 		rl.EndDrawing()
 	}
 }
-
 
 func textureDir() string {
 	const dir = "assets/textures"

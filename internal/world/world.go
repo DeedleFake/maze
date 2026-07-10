@@ -138,6 +138,17 @@ func (w *World) Update(dt float32, in input.State) {
 // Maze returns the current grid (never nil after New).
 func (w *World) Maze() *maze.Grid { return w.grid }
 
+// GlobeFace marks one undirected wall edge that should use the globe texture
+// instead of brick (mesh partition: Walls XOR Globes). Placement lands in PR 9.
+type GlobeFace struct {
+	CellX, CellY int
+	Dir          maze.Dir
+}
+
+// GlobeFaces returns wall edges textured with the globe decal.
+// Empty until deterministic prop/globe placement lands (PR 9).
+func (w *World) GlobeFaces() []GlobeFace { return nil }
+
 // Phase returns the current lifecycle phase.
 func (w *World) Phase() Phase { return w.phase }
 
