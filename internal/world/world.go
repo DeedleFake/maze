@@ -5,6 +5,7 @@ package world
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"maze/internal/agent"
@@ -73,17 +74,17 @@ type World struct {
 	hand    Handedness
 	invertT float32 // 0..1 during PhaseInverting only (transient)
 
-	// Auto agent (wall-follow). Respawned on each new maze; frozen outside Running.
+	// Player agent (wall-follow and/or continuous play). Respawned on each new maze;
+	// frozen outside Running.
 	player agent.Mover
 
-	// Optional second wall-follow agent (rat). hasRat is false when disabled or
-	// no free cell remained after rock/logo placement.
-	rat    agent.Mover
-	hasRat bool
+	// playing is true when human control is active: mode play from the start, or
+	// hybrid after the first movement/look input. Survives maze regenerate.
+	// mode auto stays false for the whole session.
+	playing bool
 
-	// Pure prop placement (Start/Exit/rocks/logos/rat spawn) and globe wall faces.
-	props      []Prop
-	globeFaces []GlobeFace
+	// Pure prop placement (Start/Exit in PR 8; rocks/logos/rat in later PRs).
+	props []Prop
 
 	wallAnimSeconds float32
 }
@@ -113,19 +114,18 @@ func New(cfg config.Config) *World {
 		mazeIndex:       0,
 		invert:          false,
 		hand:            RightHand,
+		playing:         strings.EqualFold(cfg.ControlMode, config.ModePlay),
 		wallAnimSeconds: defaultWallAnimSeconds,
 	}
 	w.doGenerate()
 	w.respawnPlayer()
-	w.respawnRat()
 	w.phase = PhaseRaisingWalls
 	return w
 }
 
-// Update advances phase animations and the auto agent by dt seconds.
-// Input is accepted for API shape; player control lands in a later PR.
+// Update advances phase animations and the player agent by dt seconds.
+// in drives play/hybrid control; auto mode ignores movement keys.
 func (w *World) Update(dt float32, in input.State) {
-	_ = in
 	if dt < 0 {
 		dt = 0
 	}
@@ -137,14 +137,13 @@ func (w *World) Update(dt float32, in input.State) {
 		if w.grid == nil || w.grid.Seed != w.currentSeed() {
 			w.doGenerate()
 			w.respawnPlayer()
-			w.respawnRat()
 		}
 		w.wallHeight = 0
 		w.phase = PhaseRaisingWalls
 	case PhaseRaisingWalls:
 		w.stepRaise(dt)
 	case PhaseRunning:
-		w.stepRunning(dt)
+		w.stepRunning(dt, in)
 	case PhaseInverting:
 		// Motion frozen for all agents during invert (design).
 		w.stepInvert(dt)
@@ -153,15 +152,31 @@ func (w *World) Update(dt float32, in input.State) {
 	}
 }
 
-// stepRunning checks cell triggers around the wall-follow step.
+// stepRunning advances auto wall-follow or continuous play and checks cell triggers.
 //
-// Design: fire when logical cell matches and agent is Idle — including already
+// Auto: fire when logical cell matches and agent is Idle — including already
 // Idle in that cell. Pre-Update check runs before decide() so wall-follow cannot
 // walk off Exit before the trigger; post-Update catches move/turn completion
 // that becomes Idle on a prop this tick.
 //
-// The rat is a second wall-follow agent (faster ticks); it does not fire props.
-func (w *World) stepRunning(dt float32) {
+// Play: continuous motion keeps Phase Idle; CellX/Y track nearest cell center
+// so the same rock/exit triggers fire on occupancy.
+//
+// Hybrid: stays auto until movement/look input, then play for the rest of the session.
+func (w *World) stepRunning(dt float32, in input.State) {
+	// Hybrid takeover: first play-control input cancels auto lerp and switches mode.
+	if !w.playing && strings.EqualFold(w.cfg.ControlMode, config.ModeHybrid) {
+		if agent.IsPlayControl(in, w.cfg.MouseLook) {
+			w.playing = true
+			w.player.Snap()
+		}
+	}
+
+	if w.playing {
+		w.stepPlay(dt, in)
+		return
+	}
+
 	if w.player.Phase == agent.Idle {
 		w.checkTriggers()
 		if w.phase != PhaseRunning {
@@ -170,10 +185,17 @@ func (w *World) stepRunning(dt float32) {
 	}
 	w.player.Update(dt, w.grid, w.hand)
 	w.checkTriggers() // arrival: became Idle on prop this tick
-	if w.hasRat {
-		// Same session hand as the player; ~2× decision rate via shorter move/turn.
-		w.rat.Update(dt, w.grid, w.hand)
+}
+
+// stepPlay runs continuous human control with collision and cell triggers.
+func (w *World) stepPlay(dt float32, in input.State) {
+	// Occupancy before move (already standing on a prop).
+	w.checkTriggers()
+	if w.phase != PhaseRunning {
+		return
 	}
+	w.player.UpdatePlay(dt, w.grid, in, w.cfg.MouseLook, w.cfg.InvertMouseY)
+	w.checkTriggers()
 }
 
 // respawnPlayer places the auto agent at maze Start facing an open passage.
@@ -181,56 +203,19 @@ func (w *World) respawnPlayer() {
 	w.player = agent.Spawn(w.grid, w.cfg.CellSize, w.cfg.MoveSeconds, w.cfg.TurnSeconds)
 }
 
-// ratSpeedMul is the design ~2× decision rate for the rat (half move/turn seconds).
-const ratSpeedMul = 2
-
-// respawnRat places the rat agent on PropRatSpawn if one was placed this maze.
-func (w *World) respawnRat() {
-	w.hasRat = false
-	var rx, ry int
-	found := false
-	for i := range w.props {
-		if w.props[i].Kind == PropRatSpawn && w.props[i].Alive {
-			rx, ry = w.props[i].CellX, w.props[i].CellY
-			found = true
-			break
-		}
-	}
-	if !found || w.grid == nil {
-		return
-	}
-	move := w.cfg.MoveSeconds / ratSpeedMul
-	turn := w.cfg.TurnSeconds / ratSpeedMul
-	if move <= 0 {
-		move = w.cfg.MoveSeconds
-	}
-	if turn <= 0 {
-		turn = w.cfg.TurnSeconds
-	}
-	w.rat = agent.SpawnAt(w.grid, rx, ry, w.cfg.CellSize, move, turn)
-	w.hasRat = true
-}
-
 // Maze returns the current grid (never nil after New).
 func (w *World) Maze() *maze.Grid { return w.grid }
 
 // GlobeFace marks one undirected wall edge that should use the globe texture
-// instead of brick (mesh partition: Walls XOR Globes).
+// instead of brick (mesh partition: Walls XOR Globes). Placement lands in PR 9.
 type GlobeFace struct {
 	CellX, CellY int
 	Dir          maze.Dir
 }
 
 // GlobeFaces returns wall edges textured with the globe decal.
-// The slice is a defensive copy so callers cannot mutate world state.
-func (w *World) GlobeFaces() []GlobeFace {
-	if len(w.globeFaces) == 0 {
-		return nil
-	}
-	out := make([]GlobeFace, len(w.globeFaces))
-	copy(out, w.globeFaces)
-	return out
-}
+// Empty until deterministic prop/globe placement lands (PR 9).
+func (w *World) GlobeFaces() []GlobeFace { return nil }
 
 // Phase returns the current lifecycle phase.
 func (w *World) Phase() Phase { return w.phase }
@@ -247,7 +232,7 @@ func (w *World) Invert() bool { return w.invert }
 // Hand is the session wall-follow hand (RightHand when not inverted).
 func (w *World) Hand() Handedness { return w.hand }
 
-// Player returns a snapshot of the auto agent pose plus session orientation.
+// Player returns a snapshot of the player pose plus session orientation.
 // Invert/Hand on the snapshot are denormalized copies for HUD convenience.
 func (w *World) Player() agent.Snapshot {
 	return agent.Snapshot{
@@ -257,21 +242,8 @@ func (w *World) Player() agent.Snapshot {
 	}
 }
 
-// Rat returns a snapshot of the rat agent when one is active this maze.
-// ok is false when the rat is disabled or no spawn cell was available.
-func (w *World) Rat() (snap agent.Snapshot, ok bool) {
-	if !w.hasRat {
-		return agent.Snapshot{}, false
-	}
-	return agent.Snapshot{
-		Pose:   w.rat.Pose,
-		Invert: w.invert,
-		Hand:   w.hand,
-	}, true
-}
-
-// HasRat reports whether a living rat agent exists for the current maze.
-func (w *World) HasRat() bool { return w.hasRat }
+// Playing reports whether human control is active (play mode, or hybrid after takeover).
+func (w *World) Playing() bool { return w.playing }
 
 // InvertT is 0..1 during Inverting; otherwise 0 or 1 matching settled Invert.
 func (w *World) InvertT() float32 {
@@ -369,4 +341,10 @@ func (w *World) doGenerate() {
 	}
 	w.grid = g
 	w.placeProps()
+}
+
+// Rat is a stub when the independent rat agent is not on this branch tip.
+// Full rat agent lands via PR 9 merge; map overlay tolerates ok=false.
+func (w *World) Rat() (agent.Snapshot, bool) {
+	return agent.Snapshot{}, false
 }

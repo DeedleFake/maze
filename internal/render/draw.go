@@ -15,7 +15,7 @@ import (
 //  1. Opaque: walls (Y-scaled), floor, ceiling, globe walls — depth write ON
 //  2. Opaque polyhedra rocks (gray, rotating)
 //  3. Alpha / billboards (start, exit; later logos/rat) — depth test ON, mask OFF
-//  4. 2D overlay after EndMode3D — DrawMapOverlay + ui.Draw (cmd)
+//  4. 2D overlay after EndMode3D — UI package
 //
 // Wall / globe models are drawn with scale (1, WallHeight, 1) about the floor
 // (mesh bottoms at y=0). Floor and ceiling are never Y-scaled; their textures

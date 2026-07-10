@@ -42,9 +42,16 @@ func main() {
 
 	rl.InitWindow(int32(cfg.WindowW), int32(cfg.WindowH), "Maze")
 	defer rl.CloseWindow()
+	// Route ESC through input.State.Quit / shouldQuit (not raylib default exit).
+	rl.SetExitKey(0)
 	rl.SetTargetFPS(60)
 
-	res, err := assets.Load(textureDir())
+	// Mouse look: capture cursor when enabled (play or hybrid can use look).
+	if cfg.MouseLook {
+		rl.DisableCursor()
+	}
+
+	res, err := assets.Load(textureDir(cfg))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "maze: assets: %v\n", err)
 		os.Exit(1)
@@ -61,21 +68,22 @@ func main() {
 	poly := render.LoadPolyhedra()
 	defer poly.Unload()
 
-	// Runtime overlay toggles (initialized from config; M flips map).
+	quitOnInput := cfg.EffectiveQuitOnInput()
 	showMap := cfg.ShowMap
-	showCompass := cfg.ShowCompass
-	hudOpts := ui.Options{
-		ShowCompass: showCompass,
-		ShowFPS:     cfg.ShowFPS,
-		ShowDebug:   true,
-	}
+	hudOpts := ui.OptionsFromConfig(cfg)
 
-	// WindowShouldClose is true on the window close button and on ESC
-	// (raylib default exit key). Later PRs may SetExitKey(0) and route
-	// quit through input.State.Quit / shouldQuit instead.
 	for !rl.WindowShouldClose() {
 		dt := rl.GetFrameTime()
 		in := rlinput.Sample()
+
+		// Quit: ESC always; classic screensaver quit-on-input when effective
+		// (default: auto+fullscreen only — off in play).
+		if in.Quit {
+			break
+		}
+		if quitOnInput && (in.AnyKey || in.MouseMoved) {
+			break
+		}
 		if in.ToggleMap {
 			showMap = !showMap
 		}
@@ -88,7 +96,7 @@ func main() {
 			models = render.BuildMazeModels(w.Maze(), w.GlobeFaces(), res, cfg.CellSize, cfg.WallThickness)
 		}
 
-		// Camera follows the auto agent pose; Up from session orientation
+		// Camera follows the player pose; Up from session orientation
 		// (CameraUp eases during Inverting; textures stay on geometric planes).
 		snap := w.Player()
 		pose := render.Pose{
@@ -107,14 +115,21 @@ func main() {
 		if showMap {
 			render.DrawMapOverlay(w, 0) // 0 → default ~200px top-right
 		}
-		hudOpts.ShowCompass = showCompass
+		// Show play/hybrid mode in debug when applicable.
+		hudOpts.ShowDebug = true
 		ui.Draw(w, cfg, hudOpts)
 
 		rl.EndDrawing()
 	}
 }
 
-func textureDir() string {
+func textureDir(cfg config.Config) string {
+	// Prefer explicit TextureSet directory when not "classic".
+	if cfg.TextureSet != "" && cfg.TextureSet != "classic" {
+		if st, err := os.Stat(cfg.TextureSet); err == nil && st.IsDir() {
+			return cfg.TextureSet
+		}
+	}
 	const dir = "assets/textures"
 	st, err := os.Stat(dir)
 	if err == nil && st.IsDir() {
