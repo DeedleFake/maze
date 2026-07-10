@@ -1,6 +1,8 @@
 package world
 
 import (
+	"math/rand/v2"
+
 	"maze/internal/agent"
 	"maze/internal/maze"
 )
@@ -11,9 +13,18 @@ type PropKind int
 const (
 	PropStart PropKind = iota
 	PropExit
-	PropRock     // PR 9/10
+	PropRock     // invert polyhedron
 	PropLogo     // PR 9
 	PropRatSpawn // PR 9 — initial cell only; living rat is an agent
+)
+
+// Rock polyhedron type indices (match render.Rock* constants).
+const (
+	RockTetra = iota
+	RockOcta
+	RockIcosa
+	RockDodeca
+	NumRockTypes
 )
 
 // String returns a short name for debug / tests.
@@ -35,13 +46,12 @@ func (k PropKind) String() string {
 }
 
 // Prop is pure placement data for render and cell triggers.
-// Rocks/logos/rat placement lands in later PRs; PR 8 places Start + Exit only.
 type Prop struct {
 	Kind         PropKind
 	CellX, CellY int
 	Yaw          float32 // unused for camera-facing billboards; reserved for future
 	Alive        bool    // false after rock consumed; exit stays until phase change
-	RockType     int     // polyhedron variant if Kind == PropRock
+	RockType     int     // polyhedron variant if Kind == PropRock (0..NumRockTypes-1)
 }
 
 // Props returns the current prop list (may be empty before first generate).
@@ -56,8 +66,8 @@ func (w *World) Props() []Prop {
 }
 
 // placeProps builds the deterministic prop list for the current maze.
-// PR 8: Exit at Exit cell + Start billboard in the spawn-facing cell (if open).
-// Rocks, logos, rat, and globes land in PR 9+.
+// Exit + Start always; rocks when RocksEnabled (design prop placement).
+// Logos, rat, and globes land in PR 9.
 func (w *World) placeProps() {
 	g := w.grid
 	if g == nil {
@@ -65,7 +75,7 @@ func (w *World) placeProps() {
 		return
 	}
 
-	props := make([]Prop, 0, 2)
+	props := make([]Prop, 0, 8)
 
 	// Exit smiley occupies the Exit cell (cell trigger target).
 	props = append(props, Prop{
@@ -76,7 +86,11 @@ func (w *World) placeProps() {
 	})
 
 	// Start billboard: cell ahead of Start along the same open passage used by Spawn.
+	var startBillX, startBillY int
+	hasStartBill := false
 	if sx, sy, ok := startBillboardCell(g); ok {
+		startBillX, startBillY = sx, sy
+		hasStartBill = true
 		props = append(props, Prop{
 			Kind:  PropStart,
 			CellX: sx,
@@ -86,7 +100,63 @@ func (w *World) placeProps() {
 		})
 	}
 
+	if w.cfg.RocksEnabled {
+		props = append(props, placeRocks(g, hasStartBill, startBillX, startBillY)...)
+	}
+
 	w.props = props
+}
+
+// placeRocks returns deterministic rock props for g (design: PCG from grid.Seed).
+// Candidates exclude Start, Exit, and the Start billboard cell.
+// nRocks = max(1, width*height/40); reduced if candidates are short.
+func placeRocks(g *maze.Grid, hasStartBill bool, startBillX, startBillY int) []Prop {
+	type cell struct{ x, y int }
+	cands := make([]cell, 0, g.Width*g.Height)
+	for y := 0; y < g.Height; y++ {
+		for x := 0; x < g.Width; x++ {
+			if x == g.Start.X && y == g.Start.Y {
+				continue
+			}
+			if x == g.Exit.X && y == g.Exit.Y {
+				continue
+			}
+			if hasStartBill && x == startBillX && y == startBillY {
+				continue
+			}
+			cands = append(cands, cell{x, y})
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+
+	rng := rand.New(rand.NewPCG(uint64(g.Seed), uint64(g.Seed)^0x9e3779b97f4a7c15))
+	// Fisher–Yates shuffle.
+	for i := len(cands) - 1; i > 0; i-- {
+		j := rng.IntN(i + 1)
+		cands[i], cands[j] = cands[j], cands[i]
+	}
+
+	nRocks := g.Width * g.Height / 40
+	if nRocks < 1 {
+		nRocks = 1
+	}
+	if nRocks > len(cands) {
+		nRocks = len(cands)
+	}
+
+	out := make([]Prop, 0, nRocks)
+	for i := 0; i < nRocks; i++ {
+		out = append(out, Prop{
+			Kind:     PropRock,
+			CellX:    cands[i].x,
+			CellY:    cands[i].y,
+			Alive:    true,
+			RockType: rng.IntN(NumRockTypes),
+		})
+	}
+	return out
 }
 
 // spawnFacing returns the first open passage from Start (E,S,W,N — matches agent.Spawn).

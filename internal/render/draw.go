@@ -13,15 +13,17 @@ import (
 //
 // Draw order (design):
 //  1. Opaque: walls (Y-scaled), floor, ceiling, globe walls — depth write ON
-//  2. Alpha / billboards (start, exit; later logos/rat) — depth test ON, mask OFF
-//  3. 2D overlay after EndMode3D — UI package
+//  2. Opaque polyhedra rocks (gray, rotating)
+//  3. Alpha / billboards (start, exit; later logos/rat) — depth test ON, mask OFF
+//  4. 2D overlay after EndMode3D — UI package
 //
 // Wall / globe models are drawn with scale (1, WallHeight, 1) about the floor
 // (mesh bottoms at y=0). Floor and ceiling are never Y-scaled; their textures
-// stay bound to geometric planes across invert (camera Up only).
+// stay bound to geometric planes across invert (camera Up only — no rebind).
 //
 // cam should be built with CameraFromWorld / CameraFromPose using w.CameraUp().
-func Draw(w *world.World, res assets.Resources, models ModelSet, cam rl.Camera3D) {
+// poly may be zero (no rocks drawn) if LoadPolyhedra was not called.
+func Draw(w *world.World, res assets.Resources, models ModelSet, poly PolyhedraSet, cam rl.Camera3D) {
 	rl.BeginMode3D(cam)
 
 	// --- 1) Opaque maze ---
@@ -48,9 +50,10 @@ func Draw(w *world.World, res assets.Resources, models ModelSet, cam rl.Camera3D
 		rl.DrawModelEx(models.Globes, origin, axisY, 0, wallScale, rl.White)
 	}
 
-	// Polyhedra rocks (opaque) — PR 10.
+	// --- 2) Opaque polyhedra rocks ---
+	DrawRocks(w, poly)
 
-	// --- 2) Alpha / billboard pass (start, exit; logos/rat later) ---
+	// --- 3) Alpha / billboard pass (start, exit; logos/rat later) ---
 	DrawBillboards(w, res, cam)
 
 	rl.EndMode3D()
