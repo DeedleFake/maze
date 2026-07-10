@@ -1,5 +1,7 @@
-// Package config holds application configuration: defaults, CLI flags, and validation.
-// Pure Go only — no raylib. TOML file loading is stubbed until a later PR.
+// Package config holds application configuration: defaults, optional TOML file,
+// CLI flags, and validation. Pure Go only — no raylib.
+//
+// Priority (high → low): CLI flags → maze.toml → Defaults().
 package config
 
 import (
@@ -132,6 +134,10 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// validateTextureSet accepts the built-in name "classic" or a directory path.
+// Paths are filepath.Clean'd and rejected if any ".." segment remains (path
+// confinement). Callers that load files under TextureSet must Join names under
+// that cleaned root; Clean alone does not stop all symlink escapes.
 func validateTextureSet(set string) error {
 	if set == "" {
 		return fmt.Errorf("texture set must not be empty")
@@ -139,27 +145,37 @@ func validateTextureSet(set string) error {
 	if strings.EqualFold(set, "classic") {
 		return nil
 	}
-	// Directory path: reject ".." segments after Clean (symlink hardening is later).
+	clean, err := confineTexturePath(set)
+	if err != nil {
+		return err
+	}
+	_ = clean
+	return nil
+}
+
+// confineTexturePath cleans set and rejects paths that escape via "..".
+// Returns the cleaned path on success. Absolute paths are allowed when clean.
+func confineTexturePath(set string) (string, error) {
 	clean := filepath.Clean(set)
+	// After Clean, a surviving ".." means the path walks above its start root.
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
-		return fmt.Errorf("texture set path %q must not escape via ..", set)
+		return "", fmt.Errorf("texture set path %q must not escape via ..", set)
 	}
 	for _, part := range strings.Split(clean, string(os.PathSeparator)) {
 		if part == ".." {
-			return fmt.Errorf("texture set path %q must not contain ..", set)
+			return "", fmt.Errorf("texture set path %q must not contain ..", set)
 		}
 	}
-	return nil
+	// Relative path with volume/root quirks: ensure Clean did not produce empty.
+	if clean == "" || clean == "." {
+		return "", fmt.Errorf("texture set path %q is not a usable directory", set)
+	}
+	return clean, nil
 }
 
-// loadFile is a stub for TOML config loading (PR 13). No-op for now.
-func loadFile(cfg *Config) error {
-	_ = cfg
-	return nil
-}
-
-// Parse builds a Config from defaults, optional file (stub), and CLI args.
-// args should not include the program name (same as flag.FlagSet.Parse).
+// Parse builds a Config from defaults, optional maze.toml, and CLI args.
+// CLI flags override file values. args should not include the program name
+// (same as flag.FlagSet.Parse).
 func Parse(args []string) (Config, error) {
 	cfg := Defaults()
 	if err := loadFile(&cfg); err != nil {
@@ -169,6 +185,14 @@ func Parse(args []string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.ControlMode = strings.ToLower(cfg.ControlMode)
+	// Normalize built-in texture name; clean directory paths.
+	if strings.EqualFold(cfg.TextureSet, "classic") {
+		cfg.TextureSet = "classic"
+	} else if cfg.TextureSet != "" {
+		if clean, err := confineTexturePath(cfg.TextureSet); err == nil {
+			cfg.TextureSet = clean
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
