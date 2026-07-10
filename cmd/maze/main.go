@@ -3,11 +3,39 @@
 package main
 
 import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+
+	"maze/internal/config"
+
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
 
 func main() {
-	rl.InitWindow(800, 600, "Maze")
+	cfg, err := config.Load()
+	if err != nil {
+		// -h / -help already printed usage to stderr.
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		fmt.Fprintf(os.Stderr, "maze: %v\n", err)
+		os.Exit(2)
+	}
+
+	var flags uint32
+	if cfg.VSync {
+		flags |= uint32(rl.FlagVsyncHint)
+	}
+	if cfg.Fullscreen {
+		flags |= uint32(rl.FlagFullscreenMode)
+	}
+	if flags != 0 {
+		rl.SetConfigFlags(flags)
+	}
+
+	rl.InitWindow(int32(cfg.WindowW), int32(cfg.WindowH), "Maze")
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
 
