@@ -4,6 +4,7 @@ package world
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"maze/internal/config"
@@ -173,18 +174,22 @@ func (w *World) InvertT() float32 {
 }
 
 // CameraUp returns the camera up vector for render.
-// Settled: (0,±1,0) from Invert. During Inverting: intermediate up.
-// Progress is linear in invertT for scaffolding; smoothstep can land with
-// invert polish (design PR 10) without changing endpoints.
+// Settled: (0,±1,0) from Invert. During Inverting: unit intermediate up.
+//
+// Invert path rotates (0,startY,0) → (0,−startY,0) about Z so ‖Up‖ stays 1
+// (avoids the zero vector at invertT=0.5 that a linear Y lerp produces).
+// PR 10 may replace this with a true roll about view-forward; endpoints stay
+// the same.
 func (w *World) CameraUp() (x, y, z float32) {
 	startY := float32(1)
 	if w.invert {
 		startY = -1
 	}
 	if w.phase == PhaseInverting {
-		// Linear: startY → -startY over invertT ∈ [0,1].
-		y := startY * (1 - 2*w.invertT)
-		return 0, y, 0
+		θ := math.Pi * float64(w.invertT)
+		s, c := float32(math.Sin(θ)), float32(math.Cos(θ))
+		// (0, startY) rotated about Z by θ → (−startY·sinθ, startY·cosθ).
+		return -startY * s, startY * c, 0
 	}
 	return 0, startY, 0
 }

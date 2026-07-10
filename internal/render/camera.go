@@ -33,6 +33,8 @@ func CameraFromPose(pose Pose, upX, upY, upZ, fovy float32) rl.Camera3D {
 	c := float32(math.Cos(float64(pose.Yaw)))
 	target := rl.NewVector3(eye.X+s, eye.Y, eye.Z+c)
 	up := rl.NewVector3(upX, upY, upZ)
+	// Last-resort safety if a caller passes a degenerate up; World.CameraUp
+	// keeps ‖Up‖≈1 during invert, so this should not fire in normal play.
 	if math.Abs(float64(up.X))+math.Abs(float64(up.Y))+math.Abs(float64(up.Z)) < 1e-6 {
 		up = rl.NewVector3(0, 1, 0)
 	}
@@ -45,6 +47,10 @@ func CameraFromWorld(w *world.World, pose Pose, fovy float32) rl.Camera3D {
 	return CameraFromPose(pose, ux, uy, uz, fovy)
 }
 
+// eyeHeightFactor is mid-corridor eye height as a fraction of full wall height
+// (wall height == cellSize). Design: y ≈ H/2.
+const eyeHeightFactor = 0.5
+
 // SpawnPose places the eye in the maze Start cell at mid-height, looking into
 // the first open passage (or South if sealed — should not happen in a perfect maze).
 // Used until the agent package drives the camera from a live Pose.
@@ -55,7 +61,7 @@ func SpawnPose(g *maze.Grid, cellSize float32) Pose {
 	sx, sy := g.Start.X, g.Start.Y
 	pose := Pose{
 		X:   float32(sx) * cellSize,
-		Y:   cellSize * 0.45,
+		Y:   cellSize * eyeHeightFactor,
 		Z:   float32(sy) * cellSize,
 		Yaw: 0,
 	}

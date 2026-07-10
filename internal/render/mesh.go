@@ -1,7 +1,5 @@
 //go:build raylib
 
-// Package render maps world state and assets to raylib draw calls.
-// All files in this package require -tags=raylib.
 package render
 
 import (
@@ -33,9 +31,6 @@ type ModelSet struct {
 	// retain keeps custom-mesh CPU arrays alive until Unload (GPU models
 	// hold pointers into these slices; C free is skipped by detaching first).
 	retain []meshRetain
-	// customWalls / customGlobes: true when Walls/Globes use Go-backed meshes.
-	customWalls  bool
-	customGlobes bool
 }
 
 // meshRetain holds Go-backed vertex arrays for a custom Mesh.
@@ -47,23 +42,12 @@ type meshRetain struct {
 
 // Unload releases GPU models. Safe on a zero ModelSet.
 // Textures bound as materials are owned by assets.Resources, not unloaded here.
+// All models here use Go-backed custom meshes; detach before C UnloadModel.
 func (m *ModelSet) Unload() {
-	if m.customWalls {
-		unloadCustomModel(&m.Walls)
-	} else if m.Walls.MeshCount > 0 {
-		rl.UnloadModel(m.Walls)
-	}
-	if m.Floor.MeshCount > 0 {
-		rl.UnloadModel(m.Floor)
-	}
-	if m.Ceiling.MeshCount > 0 {
-		rl.UnloadModel(m.Ceiling)
-	}
-	if m.customGlobes {
-		unloadCustomModel(&m.Globes)
-	} else if m.Globes.MeshCount > 0 {
-		rl.UnloadModel(m.Globes)
-	}
+	unloadCustomModel(&m.Walls)
+	unloadCustomModel(&m.Floor)
+	unloadCustomModel(&m.Ceiling)
+	unloadCustomModel(&m.Globes)
 	m.retain = nil
 	*m = ModelSet{}
 }
@@ -105,102 +89,65 @@ func BuildMazeModels(g *maze.Grid, globes []world.GlobeFace, res assets.Resource
 		wallThickness = 0.25
 	}
 
-	globeSet := make(map[edgeKey]struct{}, len(globes))
-	for _, gf := range globes {
-		globeSet[canonicalEdge(gf.CellX, gf.CellY, gf.Dir)] = struct{}{}
+	globeEdges := make([]WallEdge, len(globes))
+	for i, gf := range globes {
+		globeEdges[i] = WallEdge{X: gf.CellX, Y: gf.CellY, Dir: gf.Dir}
 	}
+	edges := UndirectedWallEdges(g)
+	brick, globeOnly := PartitionWallsGlobes(edges, globeEdges)
 
-	var wallB, globeB meshBuilder
 	wallH := cellSize // full wall height in world units
-
-	// Emit undirected edges once: North + West per cell, plus far South/East boundary.
-	for y := 0; y < g.Height; y++ {
-		for x := 0; x < g.Width; x++ {
-			if g.HasWall(x, y, maze.North) {
-				emitWall(&wallB, &globeB, globeSet, x, y, maze.North, cellSize, wallThickness, wallH)
-			}
-			if g.HasWall(x, y, maze.West) {
-				emitWall(&wallB, &globeB, globeSet, x, y, maze.West, cellSize, wallThickness, wallH)
-			}
-		}
+	var wallB, globeB meshBuilder
+	for _, e := range brick {
+		appendWallBox(&wallB, e, cellSize, wallThickness, wallH)
 	}
-	// Eastern boundary
-	for y := 0; y < g.Height; y++ {
-		x := g.Width - 1
-		if g.HasWall(x, y, maze.East) {
-			emitWall(&wallB, &globeB, globeSet, x, y, maze.East, cellSize, wallThickness, wallH)
-		}
-	}
-	// Southern boundary
-	for x := 0; x < g.Width; x++ {
-		y := g.Height - 1
-		if g.HasWall(x, y, maze.South) {
-			emitWall(&wallB, &globeB, globeSet, x, y, maze.South, cellSize, wallThickness, wallH)
-		}
+	for _, e := range globeOnly {
+		appendWallBox(&globeB, e, cellSize, wallThickness, wallH)
 	}
 
 	ms := ModelSet{
 		CellSize: cellSize,
 		MazeSeed: g.Seed,
 	}
-
-	ms.Walls, ms.customWalls = ms.buildTextured(&wallB, res.Wall)
+	if wallB.quads > 0 {
+		ms.Walls = ms.modelFromCustomMesh(&wallB, res.Wall)
+	}
 	if globeB.quads > 0 {
-		ms.Globes, ms.customGlobes = ms.buildTextured(&globeB, res.WallGlobe)
+		ms.Globes = ms.modelFromCustomMesh(&globeB, res.WallGlobe)
 	}
 
-	// Floor / ceiling: GenMeshPlane centered at origin; we place at maze center.
-	// Plane lies in XZ with +Y normal. Size covers all cells.
-	fw := float32(g.Width) * cellSize
-	fd := float32(g.Height) * cellSize
-	// One quad per cell so tileable textures repeat once per cell.
-	floorMesh := rl.GenMeshPlane(fw, fd, g.Width, g.Height)
-	ceilMesh := rl.GenMeshPlane(fw, fd, g.Width, g.Height)
+	// Floor / ceiling: custom planes in world space with UVs that tile once
+	// per cell (u ∈ [0,W], v ∈ [0,H]). Wrap REPEAT on the textures then shows
+	// one wood/tile repeat per cell — GenMeshPlane only spans UV 0..1 overall.
+	half := cellSize * 0.5
+	x0 := -half
+	z0 := -half
+	x1 := float32(g.Width)*cellSize - half
+	z1 := float32(g.Height)*cellSize - half
+	uTiles := float32(g.Width)
+	vTiles := float32(g.Height)
 
-	// GenMeshPlane is centered at origin; maze cell centers span
-	// [0..(W-1)*cs] × [0..(H-1)*cs], so floor center is at mid of that AABB.
-	cx := cellSize * float32(g.Width-1) / 2
-	cz := cellSize * float32(g.Height-1) / 2
-	// Plane spans width fw around center 0 → covers [-fw/2, fw/2].
-	// We want cover [-cs/2, (W-1)*cs+cs/2] = [-cs/2, W*cs-cs/2], center (W-1)*cs/2.
-	// GenMeshPlane width = W*cs matches. Position at (cx, 0, cz).
-
-	ms.Floor = modelFromGenMesh(floorMesh, res.Floor)
-	// Offset floor/ceiling via model transform so Draw at origin works.
-	ms.Floor.Transform = rl.MatrixMultiply(
-		rl.MatrixTranslate(cx, 0, cz),
-		ms.Floor.Transform,
-	)
-
-	ms.Ceiling = modelFromGenMesh(ceilMesh, res.Ceiling)
-	// Ceiling at y = wallH; flip so texture faces downward into the corridor.
-	// GenMeshPlane normals point +Y; for a ceiling seen from below we rotate 180° about X
-	// so the textured face points down, then translate to y=wallH.
-	ms.Ceiling.Transform = rl.MatrixMultiply(
-		rl.MatrixTranslate(cx, wallH, cz),
-		rl.MatrixMultiply(rl.MatrixRotateX(rl.Pi), ms.Ceiling.Transform),
-	)
+	var floorB, ceilB meshBuilder
+	// Floor: +Y normal, y=0.
+	floorB.addHPlane(x0, z0, x1, z1, 0, +1, uTiles, vTiles)
+	// Ceiling: −Y normal (faces corridor), y=wallH.
+	ceilB.addHPlane(x0, z0, x1, z1, wallH, -1, uTiles, vTiles)
+	ms.Floor = ms.modelFromCustomMesh(&floorB, res.Floor)
+	ms.Ceiling = ms.modelFromCustomMesh(&ceilB, res.Ceiling)
 
 	return ms
 }
 
-// emitWall appends one wall box for edge (x,y,dir) into Walls or Globes.
-func emitWall(walls, globes *meshBuilder, globeSet map[edgeKey]struct{}, x, y int, d maze.Dir, cellSize, thick, wallH float32) {
-	key := canonicalEdge(x, y, d)
-	dst := walls
-	if _, ok := globeSet[key]; ok {
-		dst = globes
-	}
-
-	// Cell center in XZ; wall sits on the given edge.
-	ccx := float32(x) * cellSize
-	ccz := float32(y) * cellSize
+// appendWallBox emits one wall box for edge e into b.
+func appendWallBox(b *meshBuilder, e WallEdge, cellSize, thick, wallH float32) {
+	ccx := float32(e.X) * cellSize
+	ccz := float32(e.Y) * cellSize
 	half := cellSize * 0.5
 	// Extend length by thickness so corner posts fill (avoids gaps).
 	length := cellSize + thick
 
 	var cx, cz, sx, sz float32
-	switch d {
+	switch e.Dir {
 	case maze.North:
 		cx, cz = ccx, ccz-half
 		sx, sz = length, thick
@@ -215,26 +162,7 @@ func emitWall(walls, globes *meshBuilder, globeSet map[edgeKey]struct{}, x, y in
 		sx, sz = thick, length
 	}
 	// Box: bottom at y=0, top at y=wallH (Y-scale about floor works).
-	dst.addBox(cx, wallH*0.5, cz, sx, wallH, sz, cellSize)
-}
-
-// --- edge canonicalization for globe partition ---
-
-type edgeKey struct {
-	x, y int
-	dir  maze.Dir // North or West only for internal; East/South only on boundary
-}
-
-// canonicalEdge maps any directed cell edge to a unique undirected key.
-// Uses the lexicographically smaller endpoint (by y, then x) and the dir
-// leaving that endpoint so the same wall is one map key from either side.
-func canonicalEdge(x, y int, d maze.Dir) edgeKey {
-	dx, dy := d.Delta()
-	nx, ny := x+dx, y+dy
-	if ny < y || (ny == y && nx < x) {
-		return edgeKey{x: nx, y: ny, dir: d.Opposite()}
-	}
-	return edgeKey{x: x, y: y, dir: d}
+	b.addBox(cx, wallH*0.5, cz, sx, wallH, sz, cellSize)
 }
 
 // --- mesh builder (custom combined mesh, bottoms at y=0) ---
@@ -248,23 +176,16 @@ type meshBuilder struct {
 
 // addBox appends a textured axis-aligned box centered at (cx,cy,cz) with full size (sx,sy,sz).
 // UVs tile approximately once per cellSize world unit on each face.
+// Bottom (−Y) faces are omitted to avoid z-fighting with the floor plane.
 func (b *meshBuilder) addBox(cx, cy, cz, sx, sy, sz, cellSize float32) {
 	hx, hy, hz := sx*0.5, sy*0.5, sz*0.5
-	// 8 corners
-	//    4 ---- 5
-	//   /|     /|
-	//  7 ---- 6 |
-	//  | 0 ---| 1
-	//  |/     |/
-	//  3 ---- 2
 	x0, x1 := cx-hx, cx+hx
 	y0, y1 := cy-hy, cy+hy
 	z0, z1 := cz-hz, cz+hz
 
-	// UV scales
 	ux, uy, uz := sx/cellSize, sy/cellSize, sz/cellSize
 
-	// +Z face (south in maze coords when +Z is south)
+	// +Z face
 	b.addQuad(
 		x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1,
 		0, 0, 1, ux, uy,
@@ -284,15 +205,29 @@ func (b *meshBuilder) addBox(cx, cy, cz, sx, sy, sz, cellSize float32) {
 		x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0,
 		-1, 0, 0, uz, uy,
 	)
-	// +Y face (top)
+	// +Y face (top) — no −Y bottom (coplanar with floor)
 	b.addQuad(
 		x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0,
 		0, 1, 0, ux, uz,
 	)
-	// -Y face (bottom)
+}
+
+// addHPlane adds one horizontal quad covering [x0,x1]×[z0,z1] at y.
+// normalY > 0 → +Y (floor); normalY < 0 → −Y (ceiling facing down).
+// UVs span (0,0)→(uTiles,vTiles) so wrap-REPEAT textures tile once per unit UV.
+func (b *meshBuilder) addHPlane(x0, z0, x1, z1, y, normalY, uTiles, vTiles float32) {
+	if normalY >= 0 {
+		// CCW when viewed from above (normal +Y toward camera).
+		b.addQuad(
+			x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1,
+			0, 1, 0, uTiles, vTiles,
+		)
+		return
+	}
+	// CCW when viewed from below (normal −Y toward camera in corridor).
 	b.addQuad(
-		x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1,
-		0, -1, 0, ux, uz,
+		x0, y, z0, x0, y, z1, x1, y, z1, x1, y, z0,
+		0, -1, 0, uTiles, vTiles,
 	)
 }
 
@@ -302,7 +237,6 @@ func (b *meshBuilder) addQuad(
 	x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3 float32,
 	nx, ny, nz, uScale, vScale float32,
 ) {
-	// tri 0,1,2 and 0,2,3
 	b.vert(x0, y0, z0, 0, 0, nx, ny, nz)
 	b.vert(x1, y1, z1, uScale, 0, nx, ny, nz)
 	b.vert(x2, y2, z2, uScale, vScale, nx, ny, nz)
@@ -317,14 +251,6 @@ func (b *meshBuilder) vert(x, y, z, u, v, nx, ny, nz float32) {
 	b.vertices = append(b.vertices, x, y, z)
 	b.texcoords = append(b.texcoords, u, v)
 	b.normals = append(b.normals, nx, ny, nz)
-}
-
-// buildTextured returns a model and whether it uses Go-backed custom mesh data.
-func (ms *ModelSet) buildTextured(b *meshBuilder, tex rl.Texture2D) (rl.Model, bool) {
-	if b.quads == 0 {
-		return rl.Model{}, false
-	}
-	return ms.modelFromCustomMesh(b, tex), true
 }
 
 func (ms *ModelSet) modelFromCustomMesh(b *meshBuilder, tex rl.Texture2D) rl.Model {
@@ -343,13 +269,6 @@ func (ms *ModelSet) modelFromCustomMesh(b *meshBuilder, tex rl.Texture2D) rl.Mod
 		Normals:       &norms[0],
 	}
 	rl.UploadMesh(&mesh, false)
-	model := rl.LoadModelFromMesh(mesh)
-	setDiffuse(&model, tex)
-	return model
-}
-
-func modelFromGenMesh(mesh rl.Mesh, tex rl.Texture2D) rl.Model {
-	// GenMesh* already UploadMesh'd.
 	model := rl.LoadModelFromMesh(mesh)
 	setDiffuse(&model, tex)
 	return model
