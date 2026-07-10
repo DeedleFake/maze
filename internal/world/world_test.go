@@ -260,6 +260,10 @@ func TestInvertAnimationTogglesSession(t *testing.T) {
 	if w.Invert() {
 		t.Fatal("Invert must not toggle until anim completes")
 	}
+	// invertT is linear progress; CameraUp eases via smoothstep.
+	if w.InvertT() < 0.49 || w.InvertT() > 0.51 {
+		t.Fatalf("mid InvertT=%v want ~0.5 (linear)", w.InvertT())
+	}
 	ux, uy, uz := w.CameraUp()
 	if uy >= 1 || uy <= -1 {
 		t.Fatalf("mid-invert CameraUp Y=%v want in (-1,1)", uy)
@@ -267,6 +271,28 @@ func TestInvertAnimationTogglesSession(t *testing.T) {
 	mag := ux*ux + uy*uy + uz*uz
 	if mag < 0.99 || mag > 1.01 {
 		t.Fatalf("mid-invert CameraUp not unit: (%v,%v,%v) |u|²=%v", ux, uy, uz, mag)
+	}
+	// smoothstep(0.5)=0.5 → θ=π/2 → uy≈0 (startY=+1).
+	if uy < -0.05 || uy > 0.05 {
+		t.Fatalf("mid-invert CameraUp Y=%v want ~0 at smoothstep(0.5)", uy)
+	}
+	// At θ=π/2 (smoothstep 0.5): ux = −startY = −1.
+	if ux > -0.95 || ux < -1.05 {
+		t.Fatalf("mid-invert CameraUp X=%v want ~-1", ux)
+	}
+
+	// Early frame: smoothstep(t) < t for t in (0,0.5), so uy stays closer to +1
+	// than a linear θ=πt path would (ease-in).
+	w2 := New(testCfg(3))
+	w2.wallAnimSeconds = 0.1
+	w2.cfg.InvertSeconds = 1.0
+	advanceToRunning(t, w2, 20)
+	w2.BeginInvert()
+	w2.Update(0.25, input.State{}) // invertT=0.25
+	_, uyEarly, _ := w2.CameraUp()
+	// smoothstep(0.25)=0.15625 → cos(π*0.15625) ≈ 0.88; linear would be cos(π/4)≈0.707
+	if uyEarly < 0.85 {
+		t.Fatalf("early CameraUp Y=%v want eased >0.85 (smoothstep)", uyEarly)
 	}
 
 	// Finish
@@ -357,6 +383,7 @@ func TestAutoAgentReachesExitAndBeginsCycle(t *testing.T) {
 	}
 
 	// Wall-follow until exit trigger lowers walls (or timeout).
+	// Rocks may fire Inverting mid-solve; large dt completes the flip in one step.
 	in := input.State{}
 	for i := 0; i < 100000; i++ {
 		w.Update(1.0, in)
@@ -366,7 +393,10 @@ func TestAutoAgentReachesExitAndBeginsCycle(t *testing.T) {
 			}
 			break
 		}
-		if w.Phase() != PhaseRunning {
+		switch w.Phase() {
+		case PhaseRunning, PhaseInverting:
+			// OK: rock invert freezes motion then returns to Running.
+		default:
 			t.Fatalf("unexpected phase %s during solve", w.Phase())
 		}
 	}
@@ -374,9 +404,13 @@ func TestAutoAgentReachesExitAndBeginsCycle(t *testing.T) {
 	if w.MazeIndex() == 0 && w.Phase() == PhaseRunning {
 		t.Fatal("auto agent never triggered exit cycle")
 	}
-	// Orientation still upright for this seed stream.
-	if w.Invert() || w.Hand() != RightHand {
-		t.Fatalf("orient invert=%v hand=%v", w.Invert(), w.Hand())
+	// Orientation may be inverted if the agent hit a rock (session hand flips).
+	// Only assert the session fields stay consistent with each other.
+	if w.Invert() && w.Hand() != LeftHand {
+		t.Fatalf("inverted but Hand=%v want LeftHand", w.Hand())
+	}
+	if !w.Invert() && w.Hand() != RightHand {
+		t.Fatalf("upright but Hand=%v want RightHand", w.Hand())
 	}
 }
 
@@ -539,6 +573,210 @@ func TestExitTriggerOnMoveCompleteIntoExit(t *testing.T) {
 	if w.Phase() != PhaseLoweringWalls {
 		t.Fatalf("phase=%s want LoweringWalls after move-complete into Exit (player=%v cell=%d,%d)",
 			w.Phase(), w.player.Phase, w.player.CellX, w.player.CellY)
+	}
+}
+
+func TestRockPlacementDeterministic(t *testing.T) {
+	cfg := testCfg(42)
+	if !cfg.RocksEnabled {
+		t.Fatal("Defaults RocksEnabled should be true")
+	}
+	w1 := New(cfg)
+	w2 := New(cfg)
+	p1, p2 := w1.Props(), w2.Props()
+	if len(p1) != len(p2) {
+		t.Fatalf("prop count %d vs %d", len(p1), len(p2))
+	}
+	var rocks1, rocks2 []Prop
+	for _, p := range p1 {
+		if p.Kind == PropRock {
+			rocks1 = append(rocks1, p)
+		}
+	}
+	for _, p := range p2 {
+		if p.Kind == PropRock {
+			rocks2 = append(rocks2, p)
+		}
+	}
+	if len(rocks1) == 0 {
+		t.Fatal("expected at least one rock on 8×8 with RocksEnabled")
+	}
+	// 8×8 → max(1, 64/40)=1 rock.
+	if len(rocks1) != 1 {
+		t.Fatalf("nRocks=%d want 1 for 8×8", len(rocks1))
+	}
+	if rocks1[0].CellX != rocks2[0].CellX || rocks1[0].CellY != rocks2[0].CellY ||
+		rocks1[0].RockType != rocks2[0].RockType {
+		t.Fatalf("rocks not deterministic: %+v vs %+v", rocks1[0], rocks2[0])
+	}
+	// Must not sit on Start, Exit, or start billboard cell.
+	g := w1.Maze()
+	r := rocks1[0]
+	if r.CellX == g.Start.X && r.CellY == g.Start.Y {
+		t.Fatal("rock on Start")
+	}
+	if r.CellX == g.Exit.X && r.CellY == g.Exit.Y {
+		t.Fatal("rock on Exit")
+	}
+	if sx, sy, ok := startBillboardCell(g); ok && r.CellX == sx && r.CellY == sy {
+		t.Fatal("rock on Start billboard cell")
+	}
+	if r.RockType < 0 || r.RockType >= NumRockTypes {
+		t.Fatalf("RockType=%d out of range", r.RockType)
+	}
+	if !r.Alive {
+		t.Fatal("fresh rock should be Alive")
+	}
+}
+
+func TestRockPlacementDisabled(t *testing.T) {
+	cfg := testCfg(42)
+	cfg.RocksEnabled = false
+	w := New(cfg)
+	for _, p := range w.Props() {
+		if p.Kind == PropRock {
+			t.Fatalf("unexpected rock with RocksEnabled=false: %+v", p)
+		}
+	}
+}
+
+func TestRockTriggerSnapsFreezesAndInverts(t *testing.T) {
+	// Idle on rock → snap, consume, Inverting; finish → Invert/Hand toggle, rock gone.
+	w := New(testCfg(42))
+	w.wallAnimSeconds = 0.1
+	w.cfg.InvertSeconds = 0.5
+	advanceToRunning(t, w, 20)
+
+	var rock *Prop
+	props := w.Props()
+	for i := range props {
+		if props[i].Kind == PropRock && props[i].Alive {
+			// Need mutable world prop; re-find index in w.props.
+			rock = &props[i]
+			break
+		}
+	}
+	if rock == nil {
+		t.Fatal("no alive rock to test")
+	}
+	rx, ry := rock.CellX, rock.CellY
+
+	// Place agent Idle on rock cell (may have been mid-move elsewhere).
+	w.player.CellX, w.player.CellY = rx, ry
+	w.player.Phase = agent.Moving // not Idle yet — trigger must not fire mid-lerp
+	w.player.Progress = 0.5
+	w.Update(0, input.State{}) // dt=0: still Moving if we don't advance; force Idle via Snap path
+	// Direct setup: Idle on rock.
+	w.player.CellX, w.player.CellY = rx, ry
+	w.player.Snap()
+	if w.player.Phase != agent.Idle {
+		t.Fatalf("setup phase=%v want Idle", w.player.Phase)
+	}
+
+	w.Update(0.016, input.State{})
+	if w.Phase() != PhaseInverting {
+		t.Fatalf("phase=%s want Inverting after Idle-on-Rock", w.Phase())
+	}
+	// Rock consumed at fire time.
+	alive := false
+	for _, p := range w.Props() {
+		if p.Kind == PropRock && p.CellX == rx && p.CellY == ry && p.Alive {
+			alive = true
+		}
+	}
+	if alive {
+		t.Fatal("rock should be Alive=false after trigger")
+	}
+	// Motion frozen during invert: player stays snapped on rock cell.
+	if w.player.CellX != rx || w.player.CellY != ry {
+		t.Fatalf("player moved during invert to %d,%d", w.player.CellX, w.player.CellY)
+	}
+	if w.player.Phase != agent.Idle {
+		t.Fatalf("player phase=%v want Idle (frozen)", w.player.Phase)
+	}
+	if w.Invert() {
+		t.Fatal("Invert must stay false mid-anim")
+	}
+
+	// Mid-anim CameraUp unit + eased.
+	w.Update(0.25, input.State{})
+	ux, uy, uz := w.CameraUp()
+	mag := ux*ux + uy*uy + uz*uz
+	if mag < 0.99 || mag > 1.01 {
+		t.Fatalf("mid CameraUp not unit: (%v,%v,%v)", ux, uy, uz)
+	}
+
+	// Complete invert.
+	w.Update(1.0, input.State{})
+	if w.Phase() != PhaseRunning {
+		t.Fatalf("after invert phase=%s want Running", w.Phase())
+	}
+	if !w.Invert() || w.Hand() != LeftHand {
+		t.Fatalf("after rock invert=%v hand=%v", w.Invert(), w.Hand())
+	}
+	_, uy, _ = w.CameraUp()
+	if uy != -1 {
+		t.Fatalf("settled CameraUp Y=%v want -1", uy)
+	}
+
+	// Same cell again must not re-fire (rock consumed).
+	w.player.CellX, w.player.CellY = rx, ry
+	w.player.Snap()
+	w.Update(0.016, input.State{})
+	if w.Phase() != PhaseRunning {
+		t.Fatalf("re-entry phase=%s want Running (no second invert)", w.Phase())
+	}
+	if !w.Invert() {
+		t.Fatal("orientation should stay inverted after dead rock re-entry")
+	}
+}
+
+func TestRockTriggerOnMoveComplete(t *testing.T) {
+	w := New(testCfg(42))
+	w.wallAnimSeconds = 0.1
+	w.cfg.InvertSeconds = 0.5
+	advanceToRunning(t, w, 20)
+
+	var rx, ry int
+	found := false
+	for _, p := range w.Props() {
+		if p.Kind == PropRock && p.Alive {
+			rx, ry = p.CellX, p.CellY
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("no rock")
+	}
+	g := w.Maze()
+	fromX, fromY := -1, -1
+	var face maze.Dir
+	for _, d := range []maze.Dir{maze.North, maze.East, maze.South, maze.West} {
+		dx, dy := d.Delta()
+		nx, ny := rx-dx, ry-dy
+		if g.InBounds(nx, ny) && g.Passable(nx, ny, d) {
+			fromX, fromY, face = nx, ny, d
+			break
+		}
+	}
+	if fromX < 0 {
+		// Isolated cell — place Idle test already covers fire; skip move path.
+		t.Skip("rock has no open neighbor")
+	}
+	cfgMove := w.cfg.MoveSeconds
+	w.player.CellX, w.player.CellY = fromX, fromY
+	w.player.Facing = face
+	w.player.Snap()
+	w.player.Phase = agent.Moving
+	w.player.Progress = 0.99
+	w.player.FromX, w.player.FromY = fromX, fromY
+	w.player.ToX, w.player.ToY = rx, ry
+	w.player.MoveSeconds = cfgMove
+
+	w.Update(cfgMove, input.State{})
+	if w.Phase() != PhaseInverting {
+		t.Fatalf("phase=%s want Inverting after move-complete into rock", w.Phase())
 	}
 }
 

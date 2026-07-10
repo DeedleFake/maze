@@ -289,20 +289,32 @@ func (w *World) InvertT() float32 {
 //
 // Invert path rotates (0,startY,0) → (0,−startY,0) about Z so ‖Up‖ stays 1
 // (avoids the zero vector at invertT=0.5 that a linear Y lerp produces).
-// PR 10 may replace this with a true roll about view-forward; endpoints stay
-// the same.
+// Progress uses smoothstep(invertT) so the roll eases in/out over InvertSeconds.
+// Endpoints stay (0,±1,0); textures stay bound to geometric planes (camera-only).
 func (w *World) CameraUp() (x, y, z float32) {
 	startY := float32(1)
 	if w.invert {
 		startY = -1
 	}
 	if w.phase == PhaseInverting {
-		θ := math.Pi * float64(w.invertT)
+		t := smoothstep01(w.invertT)
+		θ := math.Pi * float64(t)
 		s, c := float32(math.Sin(θ)), float32(math.Cos(θ))
 		// (0, startY) rotated about Z by θ → (−startY·sinθ, startY·cosθ).
 		return -startY * s, startY * c, 0
 	}
 	return 0, startY, 0
+}
+
+// smoothstep01 is Hermite smoothstep 3t²−2t³ clamped to [0,1].
+func smoothstep01(t float32) float32 {
+	if t <= 0 {
+		return 0
+	}
+	if t >= 1 {
+		return 1
+	}
+	return t * t * (3 - 2*t)
 }
 
 // SessionBaseSeed returns the fixed process seed used for the stream.

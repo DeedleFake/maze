@@ -56,6 +56,10 @@ func main() {
 	models := render.BuildMazeModels(w.Maze(), w.GlobeFaces(), res, cfg.CellSize, cfg.WallThickness)
 	defer models.Unload()
 
+	// Rock polyhedra: process lifetime (not per maze).
+	poly := render.LoadPolyhedra()
+	defer poly.Unload()
+
 	// WindowShouldClose is true on the window close button and on ESC
 	// (raylib default exit key). Later PRs may SetExitKey(0) and route
 	// quit through input.State.Quit / shouldQuit instead.
@@ -70,7 +74,8 @@ func main() {
 			models = render.BuildMazeModels(w.Maze(), w.GlobeFaces(), res, cfg.CellSize, cfg.WallThickness)
 		}
 
-		// Camera follows the auto agent pose; Up from session orientation.
+		// Camera follows the auto agent pose; Up from session orientation
+		// (CameraUp eases during Inverting; textures stay on geometric planes).
 		snap := w.Player()
 		pose := render.Pose{
 			X:   snap.WorldPos.X,
@@ -82,7 +87,7 @@ func main() {
 
 		rl.BeginDrawing()
 		rl.ClearBackground(rl.Black)
-		render.Draw(w, res, models, cam)
+		render.Draw(w, res, models, poly, cam)
 
 		// Debug HUD (phase / wall height) until ui package lands.
 		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v  cell=%d,%d",
