@@ -3,6 +3,9 @@
 package main
 
 import (
+	"log"
+	"os"
+
 	"maze/internal/assets"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
@@ -13,8 +16,13 @@ func main() {
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
 
+	// Prefer design-layout dir when present (local art iteration from repo root).
+	// Embed + procedural still cover missing files / packaged binary runs.
 	// GPU textures need an active OpenGL context (after InitWindow).
-	res := assets.Load("")
+	res, err := assets.Load(textureDir())
+	if err != nil {
+		log.Fatal(err)
+	}
 	defer res.Unload()
 
 	// WindowShouldClose is true on the window close button and on ESC
@@ -25,4 +33,15 @@ func main() {
 		rl.ClearBackground(rl.Black)
 		rl.EndDrawing()
 	}
+}
+
+// textureDir returns "assets/textures" when that directory exists (cwd-relative),
+// otherwise "" so Load uses embed + procedural only.
+func textureDir() string {
+	const dir = "assets/textures"
+	st, err := os.Stat(dir)
+	if err == nil && st.IsDir() {
+		return dir
+	}
+	return ""
 }

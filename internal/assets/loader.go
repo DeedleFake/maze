@@ -1,10 +1,24 @@
 //go:build raylib
 
 // Package assets loads GPU textures for the maze app (raylib only).
+//
 // Requires an active OpenGL context (InitWindow) before Load.
+//
+// # Texture sources
+//
+//  1. Optional override directory passed to Load (e.g. "assets/textures" or
+//     a future config.TextureSet path) — preferred for local art iteration.
+//  2. Embedded recreated PNGs from internal/assets/textures/ (//go:embed).
+//     Editing those files requires a rebuild; they ship inside the binary.
+//  3. Procedural GenImage* stand-ins if both of the above fail for a name.
+//
+// The design-layout tree assets/textures/ at the repo root is not loaded
+// unless that path is passed to Load. Keep it byte-identical to
+// internal/assets/textures/ (see textures_sync_test.go).
 package assets
 
 import (
+	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
@@ -23,6 +37,23 @@ const (
 	NameRat        = "rat.png"
 	NameOpenGLLogo = "opengl_logo.png"
 )
+
+// classicNames is the full set Load attempts, in stable order for errors.
+var classicNames = []struct {
+	name     string
+	tileable bool
+	gen      func() rl.Texture2D
+	set      func(*Resources, rl.Texture2D)
+}{
+	{NameWall, true, genWall, func(r *Resources, t rl.Texture2D) { r.Wall = t }},
+	{NameFloor, true, genFloor, func(r *Resources, t rl.Texture2D) { r.Floor = t }},
+	{NameCeiling, true, genCeiling, func(r *Resources, t rl.Texture2D) { r.Ceiling = t }},
+	{NameWallGlobe, true, genWallGlobe, func(r *Resources, t rl.Texture2D) { r.WallGlobe = t }},
+	{NameStart, false, genStart, func(r *Resources, t rl.Texture2D) { r.Start = t }},
+	{NameExit, false, genExit, func(r *Resources, t rl.Texture2D) { r.Exit = t }},
+	{NameRat, false, genRat, func(r *Resources, t rl.Texture2D) { r.Rat = t }},
+	{NameOpenGLLogo, false, genOpenGLLogo, func(r *Resources, t rl.Texture2D) { r.OpenGLLogo = t }},
+}
 
 // Resources holds loaded GPU textures. Call Unload when finished.
 type Resources struct {
@@ -44,17 +75,20 @@ type Resources struct {
 //  3. procedural GenImage* fallback
 //
 // dir may be empty (embed + procedural only). Requires InitWindow first.
-func Load(dir string) Resources {
-	return Resources{
-		Wall:       loadOne(dir, NameWall, true, genWall),
-		Floor:      loadOne(dir, NameFloor, true, genFloor),
-		Ceiling:    loadOne(dir, NameCeiling, true, genCeiling),
-		WallGlobe:  loadOne(dir, NameWallGlobe, true, genWallGlobe),
-		Start:      loadOne(dir, NameStart, false, genStart),
-		Exit:       loadOne(dir, NameExit, false, genExit),
-		Rat:        loadOne(dir, NameRat, false, genRat),
-		OpenGLLogo: loadOne(dir, NameOpenGLLogo, false, genOpenGLLogo),
+// Returns an error if any texture is still invalid after the full chain
+// (typically missing GL context or GPU failure). Partial loads are unloaded
+// before the error is returned.
+func Load(dir string) (Resources, error) {
+	var r Resources
+	for _, e := range classicNames {
+		t := loadOne(dir, e.name, e.tileable, e.gen)
+		if !rl.IsTextureValid(t) {
+			r.Unload()
+			return Resources{}, fmt.Errorf("assets: failed to load %s after dir/embed/procedural (need InitWindow / GL context?)", e.name)
+		}
+		e.set(&r, t)
 	}
+	return r, nil
 }
 
 // Unload releases all GPU textures. Safe on zero-value Resources.
@@ -89,8 +123,14 @@ func loadOne(dir, name string, tileable bool, gen func() rl.Texture2D) rl.Textur
 }
 
 func finish(t rl.Texture2D, tileable bool) rl.Texture2D {
-	if rl.IsTextureValid(t) && tileable {
+	if !rl.IsTextureValid(t) {
+		return t
+	}
+	if tileable {
 		rl.SetTextureWrap(t, rl.WrapRepeat)
+	} else {
+		// Clamp billboards to avoid edge bleed with bilinear filtering.
+		rl.SetTextureWrap(t, rl.WrapClamp)
 	}
 	return t
 }
@@ -113,6 +153,9 @@ func tryLoadEmbed(name string) (rl.Texture2D, bool) {
 	}
 	img := rl.LoadImageFromMemory(".png", data, int32(len(data)))
 	if img == nil || !rl.IsImageValid(img) {
+		if img != nil {
+			rl.UnloadImage(img)
+		}
 		return rl.Texture2D{}, false
 	}
 	defer rl.UnloadImage(img)
@@ -123,13 +166,28 @@ func tryLoadEmbed(name string) (rl.Texture2D, bool) {
 	return t, true
 }
 
+// textureFromImage uploads img to the GPU and unloads the CPU image.
+// Returns an invalid Texture2D if img is nil/invalid or upload fails.
 func textureFromImage(img *rl.Image) rl.Texture2D {
+	if img == nil {
+		return rl.Texture2D{}
+	}
+	if !rl.IsImageValid(img) {
+		rl.UnloadImage(img)
+		return rl.Texture2D{}
+	}
 	defer rl.UnloadImage(img)
-	return rl.LoadTextureFromImage(img)
+	t := rl.LoadTextureFromImage(img)
+	if !rl.IsTextureValid(t) {
+		return rl.Texture2D{}
+	}
+	return t
 }
 
 // --- procedural fallbacks (classic palette approximations) ---
 
+// procSize matches the shipped embed PNG resolution (64² MVP).
+// Bump together with assets when moving to design-preferred 256²+.
 const procSize = 64
 
 func genWall() rl.Texture2D {
@@ -160,7 +218,7 @@ func genCeiling() rl.Texture2D {
 }
 
 func genWallGlobe() rl.Texture2D {
-	// Blue noise stand-in for globe decal
+	// Solid blue stand-in for globe decal
 	img := rl.GenImageColor(procSize, procSize, color.RGBA{R: 40, G: 80, B: 160, A: 255})
 	return textureFromImage(img)
 }
