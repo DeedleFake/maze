@@ -18,6 +18,15 @@ const (
 	PropRatSpawn // initial cell only; living rat is an agent
 )
 
+// Rock polyhedron type indices (match render.Rock* constants).
+const (
+	RockTetra = iota
+	RockOcta
+	RockIcosa
+	RockDodeca
+	NumRockTypes
+)
+
 // String returns a short name for debug / tests.
 func (k PropKind) String() string {
 	switch k {
@@ -44,12 +53,12 @@ type Prop struct {
 	CellX, CellY int
 	Yaw          float32 // unused for camera-facing billboards; reserved for future
 	Alive        bool    // false after rock consumed; exit stays until phase change
-	RockType     int     // polyhedron variant if Kind == PropRock (0..nRockTypes-1)
+	RockType     int     // polyhedron variant if Kind == PropRock (0..NumRockTypes-1)
 }
 
-// nRockTypes is the number of polyhedron variants (tetra/octa/icosa/dodeca-style).
+// NumRockTypes is the number of polyhedron variants (tetra/octa/icosa/dodeca-style).
 // PR 10 maps these to meshes; placement only picks an index.
-const nRockTypes = 4
+const NumRockTypes = 4
 
 // pGlobe is the per-undirected-internal-wall probability of a globe decal.
 const pGlobe = 0.08
@@ -139,7 +148,7 @@ func (w *World) placeProps() {
 			CellX:    c.x,
 			CellY:    c.y,
 			Alive:    true,
-			RockType: rng.IntN(nRockTypes),
+			RockType: rng.IntN(NumRockTypes),
 		})
 	}
 	for i := 0; i < nLogos && idx < len(candidates); i++ {

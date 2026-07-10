@@ -12,7 +12,7 @@ import "maze/internal/agent"
 // Callers must invoke this both before wall-follow decide (already Idle on a
 // prop) and after Update (became Idle this tick). See stepRunning.
 //
-// PR 8: Exit only. Rocks land in PR 10.
+// Exit and Rock (invert polyhedra) fire here.
 func (w *World) checkTriggers() {
 	if w.phase != PhaseRunning || w.grid == nil {
 		return
@@ -34,7 +34,8 @@ func (w *World) checkTriggers() {
 			w.fireExit()
 			return
 		case PropRock:
-			// PR 10: snap + BeginInvert + consume rock.
+			w.fireRock(p)
+			return
 		}
 	}
 }
@@ -44,4 +45,13 @@ func (w *World) checkTriggers() {
 func (w *World) fireExit() {
 	w.player.Snap()
 	w.BeginExit()
+}
+
+// fireRock snaps the agent, consumes the rock, and starts the invert animation.
+// Motion stays frozen while PhaseInverting (stepRunning is not called).
+// Alive=false at fire time prevents re-entry and hides the rock for render.
+func (w *World) fireRock(p *Prop) {
+	w.player.Snap()
+	p.Alive = false
+	w.BeginInvert()
 }
