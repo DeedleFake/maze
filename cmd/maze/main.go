@@ -6,35 +6,26 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"os"
-	"strings"
 
 	"maze/internal/assets"
 	"maze/internal/config"
+	"maze/internal/input"
+	"maze/internal/render"
+	"maze/internal/world"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
 
 func main() {
-	if err := run(); err != nil {
-		// Config help exits 0; other errors exit non-zero after defers in run.
-		if errors.Is(err, flag.ErrHelp) {
-			os.Exit(0)
-		}
-		log.Print(err)
-		os.Exit(1)
-	}
-}
-
-func run() error {
 	cfg, err := config.Load()
 	if err != nil {
 		// -h / -help already printed usage to stderr.
 		if errors.Is(err, flag.ErrHelp) {
-			return err
+			os.Exit(0)
 		}
-		return fmt.Errorf("maze: %w", err)
+		fmt.Fprintf(os.Stderr, "maze: %v\n", err)
+		os.Exit(2)
 	}
 
 	var flags uint32
@@ -52,35 +43,55 @@ func run() error {
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
 
-	// GPU textures need an active OpenGL context (after InitWindow).
-	// texture_set / -texture-set: "classic" prefers assets/textures when present,
-	// else embed + procedural; any other value is a validated override directory.
-	res, err := assets.Load(textureDir(cfg))
+	res, err := assets.Load(textureDir())
 	if err != nil {
-		// Return so deferred CloseWindow runs; main exits non-zero.
-		// Do not log.Fatal here — os.Exit skips defers.
-		return err
+		fmt.Fprintf(os.Stderr, "maze: assets: %v\n", err)
+		os.Exit(1)
 	}
 	defer res.Unload()
+
+	w := world.New(cfg)
+
+	// Build static maze meshes once; rebuild only when maze seed changes.
+	models := render.BuildMazeModels(w.Maze(), w.GlobeFaces(), res, cfg.CellSize, cfg.WallThickness)
+	defer models.Unload()
+
+	// Fixed spawn camera until agent pose lands (PR 7).
+	pose := render.SpawnPose(w.Maze(), cfg.CellSize)
 
 	// WindowShouldClose is true on the window close button and on ESC
 	// (raylib default exit key). Later PRs may SetExitKey(0) and route
 	// quit through input.State.Quit / shouldQuit instead.
 	for !rl.WindowShouldClose() {
+		dt := rl.GetFrameTime()
+		// Input sampling lands fully with platform/rlinput; empty State for now.
+		prevSeed := w.Maze().Seed
+		w.Update(dt, input.State{})
+
+		if w.Maze().Seed != prevSeed {
+			models.Unload()
+			models = render.BuildMazeModels(w.Maze(), w.GlobeFaces(), res, cfg.CellSize, cfg.WallThickness)
+			pose = render.SpawnPose(w.Maze(), cfg.CellSize)
+		}
+
+		cam := render.CameraFromWorld(w, pose, cfg.FOV)
+
 		rl.BeginDrawing()
 		rl.ClearBackground(rl.Black)
+		render.Draw(w, res, models, cam)
+
+		// Debug HUD (phase / wall height) until ui package lands.
+		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v",
+			w.Phase(), w.WallHeight(), w.Maze().Seed, w.Invert())
+		rl.DrawText(line, 16, 16, 20, rl.RayWhite)
+		if cfg.ShowFPS {
+			rl.DrawFPS(int32(cfg.WindowW)-100, 16)
+		}
 		rl.EndDrawing()
 	}
-	return nil
 }
 
-// textureDir resolves the assets.Load override directory from cfg.TextureSet.
-// "classic" uses assets/textures when that cwd-relative dir exists, else ""
-// (embed + procedural). Custom paths are used as-is (already validated/cleaned).
-func textureDir(cfg config.Config) string {
-	if !strings.EqualFold(cfg.TextureSet, "classic") {
-		return cfg.TextureSet
-	}
+func textureDir() string {
 	const dir = "assets/textures"
 	st, err := os.Stat(dir)
 	if err == nil && st.IsDir() {
