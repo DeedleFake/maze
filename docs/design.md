@@ -142,9 +142,22 @@ flowchart TB
 
 **Design principle:** Pure logic packages (`maze`, `agent`, `collision`, `config`, `world`, `input`) never import raylib, never depend on GPU resources, and **contain no `.go` file that imports raylib**. Graphics packages (`render`, `ui`, `audio`, `assets`) and the **platform adapter** `internal/platform/rlinput` (or sampling code in `cmd/maze`) may use raylib. `world` owns simulation state (grid, agents, props as pure data); `cmd` calls `rlinput.Sample() → input.State` and passes that into `world.Update`. `render` maps world state + `assets.Resources` to draw calls.
 
-**Why `Sample` is not in `input`:** In Go, importing a package compiles **all** of its files. Putting `Sample()` (raylib) next to pure `State` in the same package would force CGO when `world` imports `input` for the `State` type, breaking headless `go test ./internal/world` and early CI. Split is mandatory.
+**Why `Sample` is not in `input`:** In Go, importing a package compiles **all** of its files. Putting `Sample()` (raylib) next to pure `State` in the same package would force CGO when `world` imports `input` for the `State` type, breaking headless `go test ./...` and early CI. Split is mandatory.
 
 **Layering rule:** `world.New` takes only `config.Config` (seed already in config). It must **not** accept `assets.Resources`, raylib types, or anything from `platform/rlinput`.
+
+**No Makefile:** Prefer the `go` tool alone (`go build`, `go test`, `go run`, `go fix`, `go vet`). Go projects structured correctly do not need Make wrappers for everyday workflows. Document commands in the README; CI invokes `go` directly.
+
+**Build tags for CGO / raylib boundary:** Every package that imports raylib (and `cmd/maze`) uses the build constraint `//go:build raylib` on its source files. Pure packages have **no** such tag. Consequences:
+
+| Command | What builds |
+|---------|-------------|
+| `go test ./...` | Pure packages only (no CGO/raylib) — default local + CI path |
+| `go build -tags=raylib ./cmd/maze` | Full application |
+| `go run -tags=raylib ./cmd/maze` | Run the screensaver |
+| `go test -tags=raylib ./...` | All packages when system raylib/OpenGL deps are present |
+
+This keeps pure testing as plain `go test ./...` without package-path lists or Make targets. Document `-tags=raylib` in the README for build/run (and in CI release jobs).
 
 ### Project layout
 
@@ -152,16 +165,15 @@ flowchart TB
 maze/                          # module path: maze
 ├── go.mod                     # module maze; go 1.26
 ├── go.sum
-├── README.md
+├── README.md                  # go test ./... ; go run -tags=raylib ./cmd/maze
 ├── LICENSE
-├── Makefile                   # common targets: build, test, fix, modernize, run, assets
 ├── .github/
 │   └── workflows/
-│       ├── test.yml           # early: make test (pure packages only; no raylib)
-│       └── release.yml        # late: multi-OS binaries
+│       ├── test.yml           # go test ./... (pure; raylib packages tagged out)
+│       └── release.yml        # go build -tags=raylib (multi-OS)
 ├── cmd/
 │   └── maze/
-│       └── main.go            # entry: flags, InitWindow, sample input, loop
+│       └── main.go            # //go:build raylib — entry: flags, InitWindow, loop
 ├── internal/
 │   ├── config/
 │   │   ├── config.go          # Config struct, defaults, validation
@@ -183,28 +195,28 @@ maze/                          # module path: maze
 │   │   └── state.go           # pure State only — NO raylib imports in this package
 │   ├── platform/
 │   │   └── rlinput/
-│   │       └── sample.go      # Sample() polls raylib → input.State (CGO boundary)
+│   │       └── sample.go      # //go:build raylib — Sample() → input.State
 │   ├── world/
 │   │   ├── world.go           # owns Maze, agents, props, phase, session orient
 │   │   ├── props.go           # deterministic prop placement
 │   │   ├── animate.go         # wall raise/lower, invert flip
 │   │   ├── triggers.go        # cell-based prop triggers
 │   │   └── world_test.go
-│   ├── assets/
+│   ├── assets/                # all files: //go:build raylib
 │   │   ├── loader.go          # LoadTexture / unload; embed FS
 │   │   └── embed.go           # //go:embed for default textures
-│   ├── render/
+│   ├── render/                # all files: //go:build raylib
 │   │   ├── camera.go          # agent.Pose → rl.Camera3D
 │   │   ├── mesh.go            # wall/floor/ceiling ModelSet
 │   │   ├── draw.go            # opaque pass then alpha billboards
 │   │   ├── billboard.go       # start, exit, rat, logos
 │   │   ├── polyhedra.go       # rock meshes + rotation
 │   │   └── mapoverlay.go      # 2D vector map HUD
-│   ├── ui/
+│   ├── ui/                    # all files: //go:build raylib
 │   │   ├── hud.go             # optional compass, FPS, phase debug text
 │   │   └── menu.go            # deferred past v1 (CLI/config only)
-│   └── audio/
-│       └── audio.go           # load/play minimal SFX; procedural/silent fallback if missing
+│   └── audio/                 # all files: //go:build raylib
+│       └── audio.go           # load/play minimal SFX; silent fallback if missing
 ├── assets/
 │   ├── textures/
 │   │   ├── wall.png           # hand-made or simple recreated PNGs
@@ -216,11 +228,11 @@ maze/                          # module path: maze
 │   │   ├── rat.png
 │   │   └── opengl_logo.png
 │   └── sounds/                # v1 minimal SFX (footstep, turn, exit); embed preferred
-├── scripts/
-│   └── gen_textures.go        # procedural fallback generator
 └── docs/
-    └── design.md              # optional in-repo copy of this document
+    └── design.md              # this document
 ```
+
+Optional one-off tools (e.g. procedural texture helpers) live as `go run`able packages under `internal/` or a small `cmd/` helper—not Makefile targets.
 
 **Module path (closed for v1):** `maze` via `go mod init maze`. Rename when publishing; no product decision needed to start coding.
 
@@ -962,7 +974,7 @@ type State struct {
 func Sample() input.State // polls rl.IsKeyDown, GetMouseDelta, etc.
 ```
 
-`world` imports `input` (pure) only. Tests inject synthetic `input.State` values. Makefile `test` / early CI list pure package paths explicitly so `platform/rlinput` and other raylib packages are not compiled during logic CI.
+`world` imports `input` (pure) only. Tests inject synthetic `input.State` values. Raylib packages carry `//go:build raylib`, so `go test ./...` never compiles `platform/rlinput` or other graphics packages unless `-tags=raylib` is set.
 
 No stable library API is promised in v1; `internal/` keeps packages private.
 
@@ -1108,7 +1120,7 @@ Unknown fields ignored; missing fields use defaults.
 
 | Stage | Criteria |
 |-------|----------|
-| Dev | `make test` (pure packages) green on CI; app runs on Linux |
+| Dev | `go test ./...` green on CI; `go run -tags=raylib ./cmd/maze` on Linux |
 | Alpha | 16×16 auto complete loop + invert persist |
 | Beta | Play + hybrid + config + multi-OS |
 | 1.0 | Fidelity checklist signed off |
@@ -1136,9 +1148,9 @@ Single binary; revert artifact. Config version forward-compatible.
 | Type | Approach |
 |------|----------|
 | Smoke | Manual `go run ./cmd/maze -width 8 -seed 1` |
-| CI | `make test` / pure package list on Ubuntu from first logic PR (Go **1.26** image); optional xvfb later for cmd smoke |
-| Race | `go test -race` on the same pure package paths as `make test` |
-| Modernize | Periodic `go fix` / optional CI modernize (golangci-lint) so pure packages stay on current idioms |
+| CI | `go test ./...` on Ubuntu from first logic PR (Go **1.26**); pure by default via `//go:build raylib` on graphics packages; optional later job with CGO + `-tags=raylib` / xvfb for cmd smoke |
+| Race | `go test -race ./...` (same default pure set) |
+| Modernize | Periodic `go fix ./...` / optional CI step with modernize (golangci-lint or gopls) |
 
 ### Fidelity checklist (manual QA)
 
@@ -1186,36 +1198,25 @@ require github.com/gen2brain/raylib-go/raylib <pinned-version>
 
 **Toolchain:** Pin the module to **Go 1.26** (latest at design time) so the codebase can use current language and standard-library APIs and the revamped `go fix` modernizer suite. Prefer `go 1.26` in `go.mod` rather than an older baseline that would force older idioms.
 
-**System packages (CGO / OpenGL):** as in raylib-go docs (mesa/X11/Wayland on Linux; Xcode CLT on macOS; MinGW/MSVC on Windows).
+**System packages (CGO / OpenGL):** as in raylib-go docs (mesa/X11/Wayland on Linux; Xcode CLT on macOS; MinGW/MSVC on Windows). Required only for `-tags=raylib` builds, not for default `go test ./...`.
 
-### Makefile targets
+### Everyday commands (no Makefile)
 
-```make
-build:
-	go build -o bin/maze ./cmd/maze
+Document these in `README.md`. Do **not** add a Makefile for wrapping them—the `go` tool is the interface.
 
-# Pure packages only — no raylib/CGO (excludes platform/rlinput, render, assets, ui, audio)
-test:
-	go test ./internal/maze ./internal/agent ./internal/collision \
-		./internal/config ./internal/world ./internal/input
+```bash
+# Pure logic (default; no CGO / no system OpenGL)
+go test ./...
+go test -race ./...
+go vet ./...
+go fix ./...
 
-test-all:
-	go test ./...
+# Full app (needs raylib system deps + CGO)
+go build -tags=raylib -o maze ./cmd/maze
+go run -tags=raylib ./cmd/maze
 
-run:
-	go run ./cmd/maze
-
-vet:
-	go vet ./...
-
-# Go 1.26+ modernizers: apply safe language/stdlib upgrades
-fix:
-	go fix ./...
-
-# Optional: report modernize diagnostics without applying (golangci-lint or gopls)
-# Requires: golangci-lint with modernize enabled, or analysis via go tool
-modernize:
-	golangci-lint run --enable-only=modernize ./...
+# Optional: modernize diagnostics via golangci-lint or gopls (not required)
+golangci-lint run --enable-only=modernize ./...
 ```
 
 ### Tooling: modernize / `go fix`
@@ -1224,18 +1225,18 @@ Go **1.26** rewrites `go fix` around the analysis framework and ships **moderniz
 
 | Tool | Role |
 |------|------|
-| `go fix ./...` | Apply the standard modernizer suite project-wide (Makefile `fix`) |
+| `go fix ./...` | Apply the standard modernizer suite project-wide |
 | **modernize** (golangci-lint / gopls) | Surface the same class of suggestions as diagnostics in CI/editor without necessarily auto-applying |
 | `go vet` | Correctness-oriented checks (keep separate from style modernizers) |
 
-**Practice:** run `make fix` periodically and before large refactors; optionally wire `modernize` into CI as a non-blocking or blocking check once the pure packages exist. Prefer writing new code with 1.26-era APIs (`math/rand/v2`, `errors.AsType` where appropriate, `new(expr)` pointer sugar if used, etc.) so modernizers mostly stay quiet.
+**Practice:** run `go fix ./...` periodically and before large refactors; optionally wire modernize into CI as a non-blocking or blocking check once packages exist. Prefer writing new code with 1.26-era APIs (`math/rand/v2`, `errors.AsType` where appropriate, `new(expr)` pointer sugar if used, etc.) so modernizers mostly stay quiet.
 
 ### CI (split)
 
 | Workflow | When | What |
 |----------|------|------|
-| `test.yml` | From **PR 1** (skeleton) / required once `internal/maze` exists (**PR 3**) | `go test` on **pure packages only** (no raylib): `./internal/maze`, `agent`, `collision`, `config`, `world`, `input` — **not** `./internal/platform/...` or `./internal/render/...` unless a display/CGO job is added later. Toolchain: **Go 1.26**. Optional job step: `go fix -diff` or modernize (see Makefile) to catch stale idioms. |
-| `release.yml` | Late (release PR) | Native builds windows/mac/linux; upload artifacts |
+| `test.yml` | From **PR 1** (skeleton) / required once `internal/maze` exists (**PR 3**) | `go test ./...` and optionally `go test -race ./...` with **Go 1.26**. Graphics packages are excluded by default via `//go:build raylib`—no package-path lists. Optional later job: install system deps, `go build -tags=raylib ./cmd/maze`, or modernize. |
+| `release.yml` | Late (release PR) | `go build -tags=raylib` native matrix (windows/mac/linux); upload artifacts |
 
 ### Distribution
 
@@ -1247,7 +1248,7 @@ Single binary + embedded textures and minimal SFX preferred. Optional Linux desk
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
-| CGO/raylib setup blocks contributors | Medium | Docs; **early CI** for pure packages; Makefile |
+| CGO/raylib setup blocks contributors | Medium | Docs; default `go test ./...` pure via build tags; CGO only for `-tags=raylib` |
 | Copyright on original textures | Medium | Recreated assets only |
 | Invert edge cases (billboards, play+invert) | Medium | Explicit policies; checklist; PR 12 depends on invert |
 | Mesh Z-fighting | Low | Thickness; emit each edge once |
@@ -1296,10 +1297,12 @@ All other v1 defaults remain as in [Key Decisions](#key-decisions).
 | Module path | Keep **`module maze`** until hosted path exists | User decision; no rename until publish |
 | Windows `.scr` | **Never** ship `.scr` packaging | User decision; permanent non-goal |
 | Go version | **Go 1.26**; `math/rand/v2` and other current stdlib/language features | Latest stable; enables `go fix` modernizers and newer APIs |
+| Build system | **No Makefile** — plain `go` commands; README documents them | Go is designed to work without project-specific build config when layout and tags are correct |
+| Raylib build tag | `//go:build raylib` on all graphics/`cmd` packages | `go test ./...` stays pure without path lists or Make wrappers |
 | Modernize tooling | `go fix` (1.26+) + optional **modernize** linter (golangci-lint / gopls) | Keep idioms current without ad-hoc style churn |
 | Config surface | CLI + TOML; no in-app menu v1 | Scope control |
 | Globe decals | ~8% of wall faces via seed RNG | Closed earlier |
-| CI | Early `make test` on explicit pure packages; multi-OS release late | Never `go test ./internal/...` for logic CI (that path includes raylib pkgs) |
+| CI | Early `go test ./...` (pure via build tags); release builds use `-tags=raylib` | Structure + tags replace Makefile package lists |
 | Delivery | Ordered PRs; optional combines for solo authors | Reviewable yet practical |
 
 ---
@@ -1328,9 +1331,9 @@ Incremental, independently reviewable pull requests. Each PR must leave `main` *
 ### PR 1: Repository skeleton, window bootstrap, and CI stub
 
 - **Title:** `chore: initialize Go module, raylib window, layout, and test workflow`
-- **Files/components:** `go.mod` (`module maze`, **go 1.26**), `cmd/maze/main.go`, `Makefile` (`test` = pure packages only; `fix` / optional `modernize`), `README.md`, `LICENSE`, `.gitignore`, `.github/workflows/test.yml` (`make test`, Go 1.26), package stubs including pure `internal/input` and empty `internal/platform/rlinput`
+- **Files/components:** `go.mod` (`module maze`, **go 1.26**), `cmd/maze/main.go` (`//go:build raylib`), `README.md` (document `go test ./...` and `go run -tags=raylib ./cmd/maze`), `LICENSE`, `.gitignore`, `.github/workflows/test.yml` (`go test ./...`, Go 1.26), package stubs including pure `internal/input` and empty `internal/platform/rlinput` (tagged `raylib`)
 - **Dependencies:** None
-- **Description:** Pin raylib-go; black window titled “Maze”; ESC quits. Document CGO system deps and Go 1.26 toolchain. CI runs `make test` on Ubuntu (pure package list only—never `go test ./internal/...`, which would pull raylib once graphics packages exist). Document `make fix` (`go fix`) and optional modernize linter for ongoing idiom hygiene.
+- **Description:** Pin raylib-go; black window titled “Maze”; ESC quits. Document CGO system deps, Go 1.26, and the `raylib` build tag. **No Makefile.** CI runs `go test ./...` on Ubuntu (pure by default once graphics packages carry the tag). Document `go fix ./...` and optional modernize for idiom hygiene.
 
 ### PR 2: Configuration system (CLI)
 
@@ -1426,9 +1429,9 @@ Incremental, independently reviewable pull requests. Each PR must leave `main` *
 ### PR 15: Multi-platform release packaging
 
 - **Title:** `ci: multi-OS release builds and v0.1.0 artifacts`
-- **Files/components:** `.github/workflows/release.yml`, Makefile release targets
+- **Files/components:** `.github/workflows/release.yml` (`go build -tags=raylib` per OS)
 - **Dependencies:** Feature-complete binary (after PR 12+); **test.yml already exists from PR 1/3**
-- **Description:** Native build matrix; checksums; tag `v0.1.0`. Logic CI is **not** deferred to this PR.
+- **Description:** Native build matrix via the `go` tool; checksums; tag `v0.1.0`. Logic CI is **not** deferred to this PR. No Makefile.
 
 ```mermaid
 flowchart LR
