@@ -1,6 +1,7 @@
 package maze
 
 import (
+	"fmt"
 	"image"
 	"testing"
 )
@@ -24,6 +25,7 @@ func TestRemoveWallDualUpdate(t *testing.T) {
 		g.Cells[i].Walls = WallAll
 	}
 
+	// Horizontal dual update: East of (0,0) ↔ West of (1,0).
 	g.RemoveWall(0, 0, East)
 	if g.HasWall(0, 0, East) {
 		t.Fatal("expected East wall cleared on (0,0)")
@@ -31,9 +33,26 @@ func TestRemoveWallDualUpdate(t *testing.T) {
 	if g.HasWall(1, 0, West) {
 		t.Fatal("expected West wall cleared on neighbor (1,0)")
 	}
-	// Unrelated edges stay.
+	// Unrelated edges on (0,0) stay.
 	if !g.HasWall(0, 0, North) || !g.HasWall(0, 0, South) || !g.HasWall(0, 0, West) {
 		t.Fatal("unexpected wall cleared on (0,0)")
+	}
+	// Unrelated cell stays fully walled.
+	if g.At(1, 1).Walls != WallAll {
+		t.Fatalf("unrelated cell (1,1) changed: got %b want WallAll", g.At(1, 1).Walls)
+	}
+
+	// Vertical dual update: South of (0,0) ↔ North of (0,1).
+	g.RemoveWall(0, 0, South)
+	if g.HasWall(0, 0, South) {
+		t.Fatal("expected South wall cleared on (0,0)")
+	}
+	if g.HasWall(0, 1, North) {
+		t.Fatal("expected North wall cleared on neighbor (0,1)")
+	}
+	// Other bits on (0,1) stay.
+	if !g.HasWall(0, 1, East) || !g.HasWall(0, 1, South) || !g.HasWall(0, 1, West) {
+		t.Fatal("unexpected wall cleared on (0,1)")
 	}
 
 	// Boundary no-op: outer walls stay.
@@ -45,16 +64,26 @@ func TestRemoveWallDualUpdate(t *testing.T) {
 	if !g.HasWall(0, 0, West) {
 		t.Fatal("boundary West wall must remain")
 	}
+
+	// OOB origin is a no-op (does not panic).
+	g.RemoveWall(-1, 0, East)
+	g.RemoveWall(0, -1, South)
+	g.RemoveWall(99, 99, North)
 }
 
 func TestGenerateInvalidDimensions(t *testing.T) {
 	var rb RecursiveBacktracker
 	for _, tc := range []struct{ w, h int }{
 		{0, 8}, {-1, 8}, {8, 0}, {8, -2}, {0, 0},
+		{MaxDim + 1, 8}, {8, MaxDim + 1}, {MaxDim + 1, MaxDim + 1},
 	} {
 		if _, err := rb.Generate(tc.w, tc.h, 1); err == nil {
 			t.Fatalf("Generate(%d,%d) expected error", tc.w, tc.h)
 		}
+	}
+	// MaxDim is accepted.
+	if _, err := rb.Generate(MaxDim, MaxDim, 1); err != nil {
+		t.Fatalf("Generate(%d,%d) should succeed: %v", MaxDim, MaxDim, err)
 	}
 }
 
@@ -72,21 +101,23 @@ func TestPerfectMazeInvariants(t *testing.T) {
 
 	for _, sz := range sizes {
 		for _, seed := range seeds {
-			g, err := rb.Generate(sz.X, sz.Y, seed)
-			if err != nil {
-				t.Fatalf("Generate(%d,%d,seed=%d): %v", sz.X, sz.Y, seed, err)
-			}
-			if g.Width != sz.X || g.Height != sz.Y {
-				t.Fatalf("size mismatch: got %dx%d want %dx%d", g.Width, g.Height, sz.X, sz.Y)
-			}
-			if g.Seed != seed {
-				t.Fatalf("seed: got %d want %d", g.Seed, seed)
-			}
-			assertConnectivity(t, g)
-			assertPassageCount(t, g)
-			assertWallSymmetry(t, g)
-			assertBoundaryWalls(t, g)
-			assertStartExitInBounds(t, g)
+			t.Run(fmt.Sprintf("%dx%d/seed=%d", sz.X, sz.Y, seed), func(t *testing.T) {
+				g, err := rb.Generate(sz.X, sz.Y, seed)
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				if g.Width != sz.X || g.Height != sz.Y {
+					t.Fatalf("size mismatch: got %dx%d want %dx%d", g.Width, g.Height, sz.X, sz.Y)
+				}
+				if g.Seed != seed {
+					t.Fatalf("seed: got %d want %d", g.Seed, seed)
+				}
+				assertConnectivity(t, g)
+				assertPassageCount(t, g)
+				assertWallSymmetry(t, g)
+				assertBoundaryWalls(t, g)
+				assertStartExitInBounds(t, g)
+			})
 		}
 	}
 }
@@ -118,7 +149,7 @@ func TestGenerateDeterministic(t *testing.T) {
 }
 
 func TestStartExitPreferDiameter(t *testing.T) {
-	// On non-trivial mazes Start and Exit should differ and be on the diameter.
+	// On non-trivial mazes Start and Exit should be a full BFS diameter pair.
 	var rb RecursiveBacktracker
 	g, err := rb.Generate(16, 16, 7)
 	if err != nil {
@@ -127,39 +158,82 @@ func TestStartExitPreferDiameter(t *testing.T) {
 	if g.Start == g.Exit {
 		t.Fatalf("expected distinct start/exit on 16x16, both %v", g.Start)
 	}
-	// Distance from Start to Exit should equal max distance from Start (Exit is diameter end).
+	// Exit is farthest from Start.
 	distStart := bfsDistances(g, g.Start)
-	maxFromStart := 0
-	for _, d := range distStart {
-		if d > maxFromStart {
-			maxFromStart = d
-		}
-	}
+	maxFromStart := maxDist(distStart)
 	if distStart[g.Exit.Y*g.Width+g.Exit.X] != maxFromStart {
 		t.Fatalf("Exit not farthest from Start: dist=%d max=%d",
 			distStart[g.Exit.Y*g.Width+g.Exit.X], maxFromStart)
 	}
+	// Start is farthest from Exit (full diameter endpoints).
+	distExit := bfsDistances(g, g.Exit)
+	maxFromExit := maxDist(distExit)
+	if distExit[g.Start.Y*g.Width+g.Start.X] != maxFromExit {
+		t.Fatalf("Start not farthest from Exit: dist=%d max=%d",
+			distExit[g.Start.Y*g.Width+g.Start.X], maxFromExit)
+	}
 }
 
 func TestPassableAndNeighbors(t *testing.T) {
-	var rb RecursiveBacktracker
-	g, err := rb.Generate(4, 4, 3)
-	if err != nil {
-		t.Fatal(err)
+	// Hand-made 3×3 fully walled: Neighbors ignores walls; Passable all false.
+	g := &Grid{
+		Width:  3,
+		Height: 3,
+		Cells:  make([]Cell, 9),
 	}
-	// Every cell has 2–4 geometric neighbors depending on corner/edge/interior.
-	n00 := g.Neighbors(0, 0)
-	if len(n00) != 2 {
-		t.Fatalf("corner neighbors: got %d want 2", len(n00))
+	for i := range g.Cells {
+		g.Cells[i].Walls = WallAll
 	}
-	// Passable matches !HasWall for in-bounds edges.
+
+	// Exact neighbor sets (4-connected geometry only).
+	assertPointSet(t, "corner (0,0)", g.Neighbors(0, 0),
+		image.Pt(1, 0), image.Pt(0, 1))
+	assertPointSet(t, "corner (2,2)", g.Neighbors(2, 2),
+		image.Pt(2, 1), image.Pt(1, 2))
+	assertPointSet(t, "edge (1,0)", g.Neighbors(1, 0),
+		image.Pt(0, 0), image.Pt(2, 0), image.Pt(1, 1))
+	assertPointSet(t, "interior (1,1)", g.Neighbors(1, 1),
+		image.Pt(1, 0), image.Pt(2, 1), image.Pt(1, 2), image.Pt(0, 1))
+
+	// Fully walled: no passable edges.
 	for y := 0; y < g.Height; y++ {
 		for x := 0; x < g.Width; x++ {
 			for d := North; d <= West; d++ {
+				if g.Passable(x, y, d) {
+					t.Fatalf("Passable(%d,%d,%v) true on fully walled grid", x, y, d)
+				}
+			}
+		}
+	}
+
+	// Open one internal edge and check Passable both ways (dual storage).
+	g.RemoveWall(1, 1, East) // opens (1,1)↔(2,1)
+	if !g.Passable(1, 1, East) {
+		t.Fatal("expected Passable east after RemoveWall")
+	}
+	if !g.Passable(2, 1, West) {
+		t.Fatal("expected Passable west on neighbor after dual update")
+	}
+	if g.Passable(1, 1, North) || g.Passable(1, 1, South) || g.Passable(1, 1, West) {
+		t.Fatal("unexpected passable direction after single carve")
+	}
+	// Neighbors still ignores walls (interior still has 4 geometric neighbors).
+	assertPointSet(t, "interior after carve", g.Neighbors(1, 1),
+		image.Pt(1, 0), image.Pt(2, 1), image.Pt(1, 2), image.Pt(0, 1))
+
+	// Generated maze: Passable matches !HasWall && InBounds.
+	var rb RecursiveBacktracker
+	gen, err := rb.Generate(4, 4, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for y := 0; y < gen.Height; y++ {
+		for x := 0; x < gen.Width; x++ {
+			for d := North; d <= West; d++ {
 				nx, ny := x+dirDX[d], y+dirDY[d]
-				want := !g.HasWall(x, y, d) && g.InBounds(nx, ny)
-				if g.Passable(x, y, d) != want {
-					t.Fatalf("Passable(%d,%d,%v): got %v want %v", x, y, d, g.Passable(x, y, d), want)
+				want := !gen.HasWall(x, y, d) && gen.InBounds(nx, ny)
+				if gen.Passable(x, y, d) != want {
+					t.Fatalf("Passable(%d,%d,%v): got %v want %v", x, y, d, gen.Passable(x, y, d), want)
 				}
 			}
 		}
@@ -251,6 +325,37 @@ func assertStartExitInBounds(t *testing.T, g *Grid) {
 	if !g.InBounds(g.Exit.X, g.Exit.Y) {
 		t.Fatalf("Exit out of bounds: %v", g.Exit)
 	}
+	// Multi-cell perfect mazes have a positive-length diameter.
+	if g.Width*g.Height > 1 && g.Start == g.Exit {
+		t.Fatalf("Start and Exit must differ when n>1; both %v", g.Start)
+	}
+}
+
+// assertPointSet checks that got contains exactly the want points (order ignored).
+func assertPointSet(t *testing.T, label string, got []image.Point, want ...image.Point) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s: neighbors len=%d want %d; got %v want %v", label, len(got), len(want), got, want)
+	}
+	seen := make(map[image.Point]bool, len(got))
+	for _, p := range got {
+		seen[p] = true
+	}
+	for _, p := range want {
+		if !seen[p] {
+			t.Fatalf("%s: missing neighbor %v in got %v", label, p, got)
+		}
+	}
+}
+
+func maxDist(dist []int) int {
+	m := 0
+	for _, d := range dist {
+		if d > m {
+			m = d
+		}
+	}
+	return m
 }
 
 // bfsDistances returns graph distance from origin along open passages;

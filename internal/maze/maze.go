@@ -61,7 +61,8 @@ type Grid struct {
 	Seed          int64
 }
 
-// At returns a pointer to the cell at (x, y). Caller must ensure InBounds.
+// At returns a pointer to the cell at (x, y).
+// Caller must ensure InBounds(x, y); out-of-bounds panics.
 func (g *Grid) At(x, y int) *Cell {
 	return &g.Cells[y*g.Width+x]
 }
@@ -72,13 +73,21 @@ func (g *Grid) InBounds(x, y int) bool {
 }
 
 // HasWall reports whether the cell at (x, y) has a wall on edge d.
-// For internal edges, both cells must agree after generation (see tests).
+// Caller must ensure InBounds(x, y).
+//
+// Wall bits are stored redundantly on both cells of an internal edge and must
+// stay symmetric (always mutate via RemoveWall). HasWall reads only this cell.
 func (g *Grid) HasWall(x, y int, d Dir) bool {
 	return g.At(x, y).Walls&WallBit(d) != 0
 }
 
 // Passable reports whether movement from (fromX, fromY) in direction d
 // crosses no wall into an in-bounds neighbor.
+// Caller must ensure InBounds(fromX, fromY).
+//
+// Reads only the origin cell's wall bit (design: dual storage + symmetry).
+// One-sided manual wall edits would make the graph directed; keep bits
+// symmetric by using RemoveWall for all mutations.
 func (g *Grid) Passable(fromX, fromY int, d Dir) bool {
 	if g.HasWall(fromX, fromY, d) {
 		return false
@@ -88,7 +97,8 @@ func (g *Grid) Passable(fromX, fromY int, d Dir) bool {
 }
 
 // Neighbors returns the four-connected in-bounds cells adjacent to (x, y),
-// ignoring walls.
+// ignoring walls. Caller should pass InBounds(x, y); OOB origin yields only
+// those neighbors that themselves lie in bounds (may be empty).
 func (g *Grid) Neighbors(x, y int) []image.Point {
 	out := make([]image.Point, 0, 4)
 	for d := North; d <= West; d++ {
@@ -102,8 +112,12 @@ func (g *Grid) Neighbors(x, y int) []image.Point {
 
 // RemoveWall clears the shared edge between (x, y) and its neighbor in
 // direction d. Updates BOTH cells (dual-cell bookkeeping). No-op if the
-// neighbor is out of bounds so outer boundary walls stay sealed.
+// origin or neighbor is out of bounds so outer boundary walls stay sealed
+// and OOB origins never panic.
 func (g *Grid) RemoveWall(x, y int, d Dir) {
+	if !g.InBounds(x, y) {
+		return
+	}
 	nx, ny := x+dirDX[d], y+dirDY[d]
 	if !g.InBounds(nx, ny) {
 		return

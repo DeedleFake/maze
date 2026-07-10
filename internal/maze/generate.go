@@ -6,6 +6,11 @@ import (
 	"math/rand/v2"
 )
 
+// MaxDim is the hard ceiling for a single maze axis (matches design safety cap).
+// Config clamps UX to [8,128]; this package also rejects larger sizes so callers
+// cannot overflow width*height or allocate pathological grids.
+const MaxDim = 128
+
 // Generator produces a maze grid from dimensions and a seed.
 type Generator interface {
 	Generate(width, height int, seed int64) (*Grid, error)
@@ -17,10 +22,13 @@ type Generator interface {
 type RecursiveBacktracker struct{}
 
 // Generate creates a width×height perfect maze using seed for all RNG.
-// Width and height must be positive.
+// Width and height must be in [1, MaxDim].
 func (RecursiveBacktracker) Generate(width, height int, seed int64) (*Grid, error) {
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("maze: invalid dimensions %d×%d (must be positive)", width, height)
+	}
+	if width > MaxDim || height > MaxDim {
+		return nil, fmt.Errorf("maze: dimensions %d×%d exceed max %d", width, height, MaxDim)
 	}
 
 	g := &Grid{
