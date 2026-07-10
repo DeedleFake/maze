@@ -3,55 +3,63 @@
 package main
 
 import (
-	"log"
+	"errors"
+	"flag"
+	"fmt"
 	"os"
 
-	"maze/internal/assets"
+	"maze/internal/config"
+	"maze/internal/input"
+	"maze/internal/world"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
 
 func main() {
-	if err := run(); err != nil {
-		log.Print(err)
-		os.Exit(1)
+	cfg, err := config.Load()
+	if err != nil {
+		// -h / -help already printed usage to stderr.
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		fmt.Fprintf(os.Stderr, "maze: %v\n", err)
+		os.Exit(2)
 	}
-}
 
-func run() error {
-	rl.InitWindow(800, 600, "Maze")
+	var flags uint32
+	if cfg.VSync {
+		flags |= uint32(rl.FlagVsyncHint)
+	}
+	if cfg.Fullscreen {
+		flags |= uint32(rl.FlagFullscreenMode)
+	}
+	if flags != 0 {
+		rl.SetConfigFlags(flags)
+	}
+
+	rl.InitWindow(int32(cfg.WindowW), int32(cfg.WindowH), "Maze")
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
 
-	// Prefer design-layout dir when present (local art iteration from repo root).
-	// Embed + procedural still cover missing files / packaged binary runs.
-	// GPU textures need an active OpenGL context (after InitWindow).
-	res, err := assets.Load(textureDir())
-	if err != nil {
-		// Return so deferred CloseWindow runs; main exits non-zero.
-		// Do not log.Fatal here — os.Exit skips defers.
-		return err
-	}
-	defer res.Unload()
+	w := world.New(cfg)
 
 	// WindowShouldClose is true on the window close button and on ESC
 	// (raylib default exit key). Later PRs may SetExitKey(0) and route
 	// quit through input.State.Quit / shouldQuit instead.
 	for !rl.WindowShouldClose() {
+		dt := rl.GetFrameTime()
+		// Input sampling lands fully with platform/rlinput; empty State for now.
+		w.Update(dt, input.State{})
+
 		rl.BeginDrawing()
 		rl.ClearBackground(rl.Black)
+		// Phase + wall height debug so the binary is visibly alive before 3D.
+		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v",
+			w.Phase(), w.WallHeight(), w.Maze().Seed, w.Invert())
+		rl.DrawText(line, 16, 16, 20, rl.RayWhite)
+		if cfg.ShowFPS {
+			rl.DrawFPS(int32(cfg.WindowW)-100, 16)
+		}
 		rl.EndDrawing()
 	}
-	return nil
-}
-
-// textureDir returns "assets/textures" when that directory exists (cwd-relative),
-// otherwise "" so Load uses embed + procedural only.
-func textureDir() string {
-	const dir = "assets/textures"
-	st, err := os.Stat(dir)
-	if err == nil && st.IsDir() {
-		return dir
-	}
-	return ""
 }
