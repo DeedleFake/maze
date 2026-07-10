@@ -10,7 +10,7 @@ import (
 
 	"maze/internal/assets"
 	"maze/internal/config"
-	"maze/internal/input"
+	"maze/internal/platform/rlinput"
 	"maze/internal/render"
 	"maze/internal/world"
 
@@ -41,7 +41,14 @@ func main() {
 
 	rl.InitWindow(int32(cfg.WindowW), int32(cfg.WindowH), "Maze")
 	defer rl.CloseWindow()
+	// Route ESC through input.State.Quit / shouldQuit (not raylib default exit).
+	rl.SetExitKey(0)
 	rl.SetTargetFPS(60)
+
+	// Mouse look: capture cursor when enabled (play or hybrid can use look).
+	if cfg.MouseLook {
+		rl.DisableCursor()
+	}
 
 	res, err := assets.Load(textureDir())
 	if err != nil {
@@ -60,22 +67,34 @@ func main() {
 	poly := render.LoadPolyhedra()
 	defer poly.Unload()
 
-	// WindowShouldClose is true on the window close button and on ESC
-	// (raylib default exit key). Later PRs may SetExitKey(0) and route
-	// quit through input.State.Quit / shouldQuit instead.
+	quitOnInput := cfg.EffectiveQuitOnInput()
+
 	for !rl.WindowShouldClose() {
 		dt := rl.GetFrameTime()
-		// Input sampling lands fully with platform/rlinput; empty State for now.
+		in := rlinput.Sample()
+
+		// Quit: ESC always; classic screensaver quit-on-input when effective
+		// (default: auto+fullscreen only — off in play / hybrid-after-takeover
+		// is enforced by EffectiveQuitOnInput for mode play; hybrid still uses
+		// mode string hybrid so quit-on-input stays off unless auto+fullscreen).
+		if in.Quit {
+			break
+		}
+		if quitOnInput && (in.AnyKey || in.MouseMoved) {
+			break
+		}
+
 		prevSeed := w.Maze().Seed
-		w.Update(dt, input.State{})
+		w.Update(dt, in)
 
 		if w.Maze().Seed != prevSeed {
 			models.Unload()
 			models = render.BuildMazeModels(w.Maze(), w.GlobeFaces(), res, cfg.CellSize, cfg.WallThickness)
 		}
 
-		// Camera follows the auto agent pose; Up from session orientation
+		// Camera follows the player pose; Up from session orientation
 		// (CameraUp eases during Inverting; textures stay on geometric planes).
+		// Invert-aware mouse look is camera-only: same yaw in maze plane.
 		snap := w.Player()
 		pose := render.Pose{
 			X:   snap.WorldPos.X,
@@ -90,9 +109,13 @@ func main() {
 		render.Draw(w, res, models, poly, cam)
 
 		// Debug HUD (phase / wall height) until ui package lands.
-		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v  cell=%d,%d",
+		mode := cfg.ControlMode
+		if w.Playing() {
+			mode = mode + "/play"
+		}
+		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v  cell=%d,%d  %s",
 			w.Phase(), w.WallHeight(), w.Maze().Seed, w.Invert(),
-			snap.CellX, snap.CellY)
+			snap.CellX, snap.CellY, mode)
 		rl.DrawText(line, 16, 16, 20, rl.RayWhite)
 		if cfg.ShowFPS {
 			rl.DrawFPS(int32(cfg.WindowW)-100, 16)

@@ -821,3 +821,162 @@ func TestExitWhileInvertedPreservesOrientation(t *testing.T) {
 		t.Fatalf("Player snapshot Hand=%v want LeftHand", w.Player().Hand)
 	}
 }
+
+func TestPlayModeStartsPlaying(t *testing.T) {
+	cfg := testCfg(42)
+	cfg.ControlMode = config.ModePlay
+	w := New(cfg)
+	if !w.Playing() {
+		t.Fatal("play mode should start with Playing() true")
+	}
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	// Forward input moves world position (continuous, not cell-step only).
+	before := w.Player().WorldPos
+	in := input.State{Forward: true}
+	// Several frames so speed * dt is visible.
+	for i := 0; i < 10; i++ {
+		w.Update(0.05, in)
+	}
+	after := w.Player().WorldPos
+	dx := after.X - before.X
+	dz := after.Z - before.Z
+	if dx*dx+dz*dz < 1e-6 {
+		t.Fatalf("play forward did not move: before=%v after=%v", before, after)
+	}
+	if w.player.Phase != agent.Idle {
+		t.Fatalf("play phase=%v want Idle (continuous)", w.player.Phase)
+	}
+}
+
+func TestHybridTakeoverThenStaysPlay(t *testing.T) {
+	cfg := testCfg(42)
+	cfg.ControlMode = config.ModeHybrid
+	w := New(cfg)
+	if w.Playing() {
+		t.Fatal("hybrid must start auto (Playing false)")
+	}
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	// Auto steps without input: still not playing.
+	w.Update(0.016, input.State{})
+	if w.Playing() {
+		t.Fatal("empty input must not take over hybrid")
+	}
+
+	// Movement key → play for rest of session.
+	w.Update(0.016, input.State{Forward: true})
+	if !w.Playing() {
+		t.Fatal("hybrid should take over on Forward")
+	}
+
+	// Survive regenerate.
+	w.BeginExit()
+	w.Update(1.0, input.State{})
+	advanceToRunning(t, w, 20)
+	if !w.Playing() {
+		t.Fatal("playing must survive maze regenerate")
+	}
+}
+
+func TestPlayModeExitTriggerOnOccupancy(t *testing.T) {
+	cfg := testCfg(11)
+	cfg.ControlMode = config.ModePlay
+	w := New(cfg)
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	ex, ey := w.Maze().Exit.X, w.Maze().Exit.Y
+	// Place continuous player on exit cell center.
+	cs := w.CellSize()
+	w.player.WorldPos = agent.CellCenter(ex, ey, cs)
+	w.player.CellX, w.player.CellY = ex, ey
+	w.player.Phase = agent.Idle
+
+	w.Update(0.016, input.State{})
+	if w.Phase() != PhaseLoweringWalls {
+		t.Fatalf("phase=%s want LoweringWalls after play occupancy of Exit", w.Phase())
+	}
+}
+
+func TestPlayModeRockTriggerInverts(t *testing.T) {
+	cfg := testCfg(42)
+	cfg.ControlMode = config.ModePlay
+	cfg.InvertSeconds = 0.5
+	w := New(cfg)
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	var rx, ry int
+	found := false
+	for _, p := range w.Props() {
+		if p.Kind == PropRock && p.Alive {
+			rx, ry = p.CellX, p.CellY
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("no rock")
+	}
+	cs := w.CellSize()
+	w.player.WorldPos = agent.CellCenter(rx, ry, cs)
+	w.player.CellX, w.player.CellY = rx, ry
+	w.player.Snap()
+
+	w.Update(0.016, input.State{})
+	if w.Phase() != PhaseInverting {
+		t.Fatalf("phase=%s want Inverting after play rock occupancy", w.Phase())
+	}
+	// Motion frozen during invert.
+	w.Update(0.1, input.State{Forward: true})
+	if w.Phase() != PhaseInverting {
+		t.Fatalf("mid phase=%s", w.Phase())
+	}
+	if w.player.CellX != rx || w.player.CellY != ry {
+		t.Fatal("player moved during invert")
+	}
+	// Finish: camera invert settled.
+	w.Update(1.0, input.State{})
+	if !w.Invert() || w.Hand() != LeftHand {
+		t.Fatalf("after rock invert=%v hand=%v", w.Invert(), w.Hand())
+	}
+	_, uy, _ := w.CameraUp()
+	if uy != -1 {
+		t.Fatalf("CameraUp Y=%v want -1", uy)
+	}
+}
+
+func TestAutoModeIgnoresPlayKeys(t *testing.T) {
+	cfg := testCfg(42)
+	cfg.ControlMode = config.ModeAuto
+	w := New(cfg)
+	if w.Playing() {
+		t.Fatal("auto must not be Playing")
+	}
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+	w.Update(0.016, input.State{Forward: true, TurnLeft: true})
+	if w.Playing() {
+		t.Fatal("auto must ignore play keys for takeover")
+	}
+}
+
+func TestPlayMouseLookYaws(t *testing.T) {
+	cfg := testCfg(42)
+	cfg.ControlMode = config.ModePlay
+	cfg.MouseLook = true
+	w := New(cfg)
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	yaw0 := w.Player().Yaw
+	// Positive MouseDX → look right → yaw decreases.
+	w.Update(0.016, input.State{MouseDX: 100, MouseMoved: true})
+	yaw1 := w.Player().Yaw
+	if yaw1 >= yaw0 {
+		t.Fatalf("mouse look right should decrease yaw: %v → %v", yaw0, yaw1)
+	}
+}
