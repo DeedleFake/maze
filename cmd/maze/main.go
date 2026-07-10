@@ -11,11 +11,10 @@ func main() {
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
 
+	// WindowShouldClose is true on the window close button and on ESC
+	// (raylib default exit key). Later PRs may SetExitKey(0) and route
+	// quit through input.State.Quit / shouldQuit instead.
 	for !rl.WindowShouldClose() {
-		if rl.IsKeyPressed(rl.KeyEscape) {
-			break
-		}
-
 		rl.BeginDrawing()
 		rl.ClearBackground(rl.Black)
 		rl.EndDrawing()
