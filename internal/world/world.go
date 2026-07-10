@@ -145,11 +145,21 @@ func (w *World) Update(dt float32, in input.State) {
 	}
 }
 
-// stepRunning advances the wall-follow agent then checks cell prop triggers
-// (exit smiley; rocks in a later PR).
+// stepRunning checks cell triggers around the wall-follow step.
+//
+// Design: fire when logical cell matches and agent is Idle — including already
+// Idle in that cell. Pre-Update check runs before decide() so wall-follow cannot
+// walk off Exit before the trigger; post-Update catches move/turn completion
+// that becomes Idle on a prop this tick.
 func (w *World) stepRunning(dt float32) {
+	if w.player.Phase == agent.Idle {
+		w.checkTriggers()
+		if w.phase != PhaseRunning {
+			return
+		}
+	}
 	w.player.Update(dt, w.grid, w.hand)
-	w.checkTriggers()
+	w.checkTriggers() // arrival: became Idle on prop this tick
 }
 
 // respawnPlayer places the auto agent at maze Start facing an open passage.

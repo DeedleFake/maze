@@ -3,8 +3,10 @@ package world
 import (
 	"testing"
 
+	"maze/internal/agent"
 	"maze/internal/config"
 	"maze/internal/input"
+	"maze/internal/maze"
 )
 
 func testCfg(seed int64) config.Config {
@@ -474,7 +476,9 @@ func TestPropsRebuildOnRegenerate(t *testing.T) {
 }
 
 func TestExitTriggerViaIdleOnExitCell(t *testing.T) {
-	// Teleport player onto Exit while Idle and ensure checkTriggers begins exit.
+	// Already-Idle on Exit must fire through production Update (not only bare
+	// checkTriggers). Pre-Update trigger check prevents wall-follow decide from
+	// walking off the exit cell before the prop fires.
 	w := New(testCfg(11))
 	w.wallAnimSeconds = 0.1
 	advanceToRunning(t, w, 20)
@@ -482,10 +486,59 @@ func TestExitTriggerViaIdleOnExitCell(t *testing.T) {
 	ex, ey := w.Maze().Exit.X, w.Maze().Exit.Y
 	w.player.CellX, w.player.CellY = ex, ey
 	w.player.Snap()
+	if w.player.Phase != agent.Idle {
+		t.Fatalf("setup phase=%v want Idle", w.player.Phase)
+	}
 
-	w.checkTriggers()
+	w.Update(0.016, input.State{})
 	if w.Phase() != PhaseLoweringWalls {
-		t.Fatalf("phase=%s want LoweringWalls after Idle on Exit", w.Phase())
+		t.Fatalf("phase=%s want LoweringWalls after Idle-on-Exit Update (got player phase=%v)",
+			w.Phase(), w.player.Phase)
+	}
+}
+
+func TestExitTriggerOnMoveCompleteIntoExit(t *testing.T) {
+	// Move-complete path: arrive Idle on Exit mid-Update → post-Update trigger.
+	w := New(testCfg(17))
+	w.wallAnimSeconds = 0.1
+	cfgMove := w.cfg.MoveSeconds
+	if cfgMove <= 0 {
+		cfgMove = 0.5
+	}
+	advanceToRunning(t, w, 20)
+
+	g := w.Maze()
+	ex, ey := g.Exit.X, g.Exit.Y
+	// Find an open neighbor of Exit to move from.
+	fromX, fromY := -1, -1
+	var face maze.Dir
+	for _, d := range []maze.Dir{maze.North, maze.East, maze.South, maze.West} {
+		dx, dy := d.Delta()
+		nx, ny := ex-dx, ey-dy // neighbor such that facing d reaches Exit
+		if g.InBounds(nx, ny) && g.Passable(nx, ny, d) {
+			fromX, fromY, face = nx, ny, d
+			break
+		}
+	}
+	if fromX < 0 {
+		t.Fatal("Exit has no open neighbor — cannot set up move-complete")
+	}
+
+	w.player.CellX, w.player.CellY = fromX, fromY
+	w.player.Facing = face
+	w.player.Snap()
+	// Start a move toward Exit without going through decide.
+	w.player.Phase = agent.Moving
+	w.player.Progress = 0.99 // almost done; next Update completes
+	w.player.FromX, w.player.FromY = fromX, fromY
+	w.player.ToX, w.player.ToY = ex, ey
+	w.player.MoveSeconds = cfgMove
+
+	// Large enough dt to finish the remaining progress.
+	w.Update(cfgMove, input.State{})
+	if w.Phase() != PhaseLoweringWalls {
+		t.Fatalf("phase=%s want LoweringWalls after move-complete into Exit (player=%v cell=%d,%d)",
+			w.Phase(), w.player.Phase, w.player.CellX, w.player.CellY)
 	}
 }
 
@@ -500,10 +553,10 @@ func TestExitWhileInvertedPreservesOrientation(t *testing.T) {
 		t.Fatalf("setup invert=%v hand=%v", w.Invert(), w.Hand())
 	}
 
-	// Cell trigger path (not only BeginExit).
+	// Already-Idle on Exit through production Update (pre-decide trigger path).
 	w.player.CellX, w.player.CellY = w.Maze().Exit.X, w.Maze().Exit.Y
 	w.player.Snap()
-	w.checkTriggers()
+	w.Update(0.016, input.State{})
 	if w.Phase() != PhaseLoweringWalls {
 		t.Fatalf("phase=%s want LoweringWalls", w.Phase())
 	}

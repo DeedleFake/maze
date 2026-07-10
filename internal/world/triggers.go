@@ -9,6 +9,9 @@ import "maze/internal/agent"
 // that cell, or already sitting there). Phase change / Alive=false prevents
 // double-fire.
 //
+// Callers must invoke this both before wall-follow decide (already Idle on a
+// prop) and after Update (became Idle this tick). See stepRunning.
+//
 // PR 8: Exit only. Rocks land in PR 10.
 func (w *World) checkTriggers() {
 	if w.phase != PhaseRunning || w.grid == nil {
