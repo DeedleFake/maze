@@ -18,19 +18,22 @@ import (
 //   - Depth TEST stays on so walls correctly occlude props.
 //   - Depth MASK off during the alpha pass so translucent exit smiley does not
 //     leave opaque-square fringes in the depth buffer for later sprites.
-//   - Draw order within alpha: start (and later logos/rat), exit last (most
-//     translucent). Rocks are opaque polyhedra, not billboards (PR 10).
+//   - Draw order within alpha: start, logos, rat, exit last (most translucent).
+//     Rocks are opaque polyhedra, not billboards (PR 10).
 //
-// Tint: Start is fully opaque white; Exit uses a soft alpha tint for the
+// Tint: Start/logos/rat fully opaque white; Exit uses a soft alpha tint for the
 // classic translucent smiley look (texture alpha + tint.A).
 
 // billboardScale is world size of a square billboard relative to cell size.
 const billboardScale = 0.85
 
+// ratBillboardScale is slightly smaller than logos/start so the rat reads as a floor creature.
+const ratBillboardScale = 0.55
+
 // exitTint is white with partial alpha for the translucent smiley.
 var exitTint = rl.NewColor(255, 255, 255, 200)
 
-// DrawBillboards draws start/exit (and later logos/rat) in the alpha pass.
+// DrawBillboards draws start/logos/rat/exit in the alpha pass.
 // Call after opaque maze geometry, still inside BeginMode3D.
 //
 // cam must match the active Mode3D camera (CameraFromWorld).
@@ -44,11 +47,14 @@ func DrawBillboards(w *world.World, res assets.Resources, cam rl.Camera3D) {
 		cellSize = 2
 	}
 	scale := cellSize * billboardScale
+	ratScale := cellSize * ratBillboardScale
 	// Mid-corridor height (design eyeHeightFactor / wall mid).
 	y := cellSize * 0.5
+	// Rat slightly lower so it sits near the floor.
+	ratY := cellSize * 0.35
 
 	// Collect draw lists: non-exit first, exit last.
-	var starts, exits []world.Prop
+	var starts, logos, exits []world.Prop
 	for _, p := range w.Props() {
 		if !p.Alive {
 			continue
@@ -56,6 +62,8 @@ func DrawBillboards(w *world.World, res assets.Resources, cam rl.Camera3D) {
 		switch p.Kind {
 		case world.PropStart:
 			starts = append(starts, p)
+		case world.PropLogo:
+			logos = append(logos, p)
 		case world.PropExit:
 			exits = append(exits, p)
 		}
@@ -76,6 +84,24 @@ func DrawBillboards(w *world.World, res assets.Resources, cam rl.Camera3D) {
 		}
 		pos := rl.NewVector3(float32(p.CellX)*cellSize, y, float32(p.CellY)*cellSize)
 		rl.DrawBillboard(cam, tex, pos, scale, rl.White)
+	}
+
+	for _, p := range logos {
+		tex := res.OpenGLLogo
+		if !rl.IsTextureValid(tex) {
+			continue
+		}
+		pos := rl.NewVector3(float32(p.CellX)*cellSize, y, float32(p.CellY)*cellSize)
+		rl.DrawBillboard(cam, tex, pos, scale, rl.White)
+	}
+
+	// Living rat agent (not the static PropRatSpawn cell).
+	if snap, ok := w.Rat(); ok {
+		tex := res.Rat
+		if rl.IsTextureValid(tex) {
+			pos := rl.NewVector3(snap.WorldPos.X, ratY, snap.WorldPos.Z)
+			rl.DrawBillboard(cam, tex, pos, ratScale, rl.White)
+		}
 	}
 
 	// Exit last (most translucent).
