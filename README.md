@@ -81,6 +81,8 @@ trees diverge.
 With `texture_set = "classic"` (default), the app prefers `assets/textures/` when
 that directory exists, otherwise embed + procedural. Set `texture_set` (or
 `-texture-set`) to another directory of the same PNG basenames to override.
+A missing override directory (or missing files inside it) is not a hard error:
+each texture falls back to embed, then procedural `GenImage*`.
 
 ## Configuration
 

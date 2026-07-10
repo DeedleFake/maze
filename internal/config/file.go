@@ -85,14 +85,13 @@ func findConfigFile() (string, error) {
 }
 
 // applyTOMLFile decodes path and merges non-nil fields into cfg.
-// Exported for tests via applyTOMLFile; production uses loadFile.
+// Package-visible for tests; production uses loadFile.
 func applyTOMLFile(path string, cfg *Config) error {
 	var fc fileConfig
-	md, err := toml.DecodeFile(path, &fc)
-	if err != nil {
+	// Unknown keys are ignored by design (md.Undecoded not checked in v1).
+	if _, err := toml.DecodeFile(path, &fc); err != nil {
 		return fmt.Errorf("config: read %s: %w", path, err)
 	}
-	_ = md // unknown keys are ignored (design)
 	if err := applyFileConfig(&fc, cfg); err != nil {
 		return fmt.Errorf("config: %s: %w", path, err)
 	}

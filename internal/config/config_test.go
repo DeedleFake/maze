@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -102,6 +103,7 @@ func TestSizeBoundsInclusive(t *testing.T) {
 	}
 
 	// Parse path also accepts inclusive endpoints.
+	isolateConfigLookup(t)
 	cfg, err := Parse([]string{"-width", "8", "-height", "128"})
 	if err != nil {
 		t.Fatalf("Parse width=8 height=128: %v", err)
@@ -112,6 +114,7 @@ func TestSizeBoundsInclusive(t *testing.T) {
 }
 
 func TestParseFlags(t *testing.T) {
+	isolateConfigLookup(t)
 	cfg, err := Parse([]string{
 		"-width", "24",
 		"-height", "24",
@@ -138,13 +141,14 @@ func TestParseFlags(t *testing.T) {
 	if !cfg.Fullscreen {
 		t.Error("Fullscreen should be true")
 	}
-	// Unset flags keep defaults.
+	// Unset flags keep defaults (no ambient maze.toml).
 	if !cfg.Sound {
 		t.Error("Sound should remain default true")
 	}
 }
 
 func TestParseSoundFalse(t *testing.T) {
+	isolateConfigLookup(t)
 	cfg, err := Parse([]string{"-sound=false"})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -155,6 +159,7 @@ func TestParseSoundFalse(t *testing.T) {
 }
 
 func TestParseInvalidWidthFlag(t *testing.T) {
+	isolateConfigLookup(t)
 	_, err := Parse([]string{"-width", "4"})
 	if err == nil {
 		t.Fatal("expected error for width 4")
@@ -165,6 +170,7 @@ func TestParseInvalidWidthFlag(t *testing.T) {
 }
 
 func TestParseInvalidMode(t *testing.T) {
+	isolateConfigLookup(t)
 	_, err := Parse([]string{"-mode", "fly"})
 	if err == nil {
 		t.Fatal("expected error for mode fly")
@@ -175,6 +181,7 @@ func TestParseInvalidMode(t *testing.T) {
 }
 
 func TestParseHelp(t *testing.T) {
+	isolateConfigLookup(t)
 	_, err := Parse([]string{"-h"})
 	if !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("Parse(-h) = %v, want flag.ErrHelp", err)
@@ -182,12 +189,24 @@ func TestParseHelp(t *testing.T) {
 }
 
 func TestParseModeCaseNormalize(t *testing.T) {
+	isolateConfigLookup(t)
 	cfg, err := Parse([]string{"-mode", "PLAY"})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	if cfg.ControlMode != ModePlay {
 		t.Errorf("ControlMode = %q, want %q", cfg.ControlMode, ModePlay)
+	}
+}
+
+func TestParseTextureSetClassicNormalize(t *testing.T) {
+	isolateConfigLookup(t)
+	cfg, err := Parse([]string{"-texture-set", "Classic"})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.TextureSet != "classic" {
+		t.Errorf("TextureSet = %q, want classic", cfg.TextureSet)
 	}
 }
 
@@ -226,6 +245,7 @@ func TestEffectiveQuitOnInput(t *testing.T) {
 		}
 	})
 	t.Run("flag quit-on-input", func(t *testing.T) {
+		isolateConfigLookup(t)
 		cfg, err := Parse([]string{"-quit-on-input", "true", "-mode", "play"})
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
@@ -406,12 +426,13 @@ width = 20
 height = 20
 mode = "auto"
 sound = false
+texture_set = "assets/textures"
 `
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	cfg, err := Parse([]string{"-width", "32", "-mode", "play"})
+	cfg, err := Parse([]string{"-width", "32", "-mode", "play", "-texture-set", "classic"})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -426,6 +447,9 @@ sound = false
 	}
 	if cfg.Sound {
 		t.Error("Sound should be false from file")
+	}
+	if cfg.TextureSet != "classic" {
+		t.Errorf("TextureSet = %q, want classic from CLI (over file assets/textures)", cfg.TextureSet)
 	}
 }
 
@@ -451,6 +475,76 @@ mode = "hybrid"
 	}
 }
 
+func TestParseLoadsUserConfigDir(t *testing.T) {
+	// Empty cwd; config only under the isolated user config dir.
+	isolateConfigLookup(t)
+
+	userDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("UserConfigDir: %v", err)
+	}
+	mazeDir := filepath.Join(userDir, "maze")
+	if err := os.MkdirAll(mazeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(mazeDir, "maze.toml")
+	if err := os.WriteFile(path, []byte(`
+version = 1
+width = 28
+mode = "play"
+sound = false
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Parse(nil)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Width != 28 {
+		t.Errorf("Width = %d, want 28 from user config dir", cfg.Width)
+	}
+	if cfg.ControlMode != ModePlay {
+		t.Errorf("ControlMode = %q, want play", cfg.ControlMode)
+	}
+	if cfg.Sound {
+		t.Error("Sound should be false from user config dir")
+	}
+}
+
+func TestParseCWDBeatsUserConfigDir(t *testing.T) {
+	dir := isolateConfigLookup(t)
+
+	userDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("UserConfigDir: %v", err)
+	}
+	mazeDir := filepath.Join(userDir, "maze")
+	if err := os.MkdirAll(mazeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mazeDir, "maze.toml"), []byte(`
+version = 1
+width = 40
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "maze.toml"), []byte(`
+version = 1
+width = 18
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Parse(nil)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Width != 18 {
+		t.Errorf("Width = %d, want 18 from cwd (over user config 40)", cfg.Width)
+	}
+}
+
 func TestParseNoConfigFile(t *testing.T) {
 	isolateConfigLookup(t)
 	cfg, err := Parse(nil)
@@ -460,19 +554,13 @@ func TestParseNoConfigFile(t *testing.T) {
 	if cfg.Width != 16 {
 		t.Errorf("Width = %d, want default 16", cfg.Width)
 	}
-}
-
-// isolateConfigLookup chdirs to a temp dir and points XDG_CONFIG_HOME at another
-// empty tree so loadFile cannot see the repo maze.toml or the developer's config.
-func isolateConfigLookup(t *testing.T) string {
-	t.Helper()
-	cwd := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Chdir(cwd)
-	return cwd
+	if !cfg.Sound {
+		t.Error("Sound should remain default true with no config file")
+	}
 }
 
 func TestParseTextureSetFlag(t *testing.T) {
+	isolateConfigLookup(t)
 	cfg, err := Parse([]string{"-texture-set", "assets/textures"})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -484,8 +572,41 @@ func TestParseTextureSetFlag(t *testing.T) {
 }
 
 func TestParseTextureSetRejectsDotDot(t *testing.T) {
+	isolateConfigLookup(t)
 	_, err := Parse([]string{"-texture-set", "../escape"})
 	if err == nil {
 		t.Fatal("expected error for -texture-set ../escape")
 	}
+}
+
+// isolateConfigLookup chdirs to a temp dir and redirects the OS user config
+// location so loadFile cannot see a repo maze.toml or the developer's config.
+// Returns the isolated cwd.
+//
+// Covers Linux (XDG_CONFIG_HOME), Windows (AppData), and Darwin (HOME →
+// ~/Library/Application Support via os.UserConfigDir).
+func isolateConfigLookup(t *testing.T) string {
+	t.Helper()
+	cwd := t.TempDir()
+	configRoot := t.TempDir()
+	home := t.TempDir()
+
+	// Unix: UserConfigDir prefers XDG_CONFIG_HOME when set.
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	// Windows: UserConfigDir uses %AppData%.
+	t.Setenv("AppData", configRoot)
+	// Darwin / Unix fallback: HOME controls UserConfigDir when XDG is unset;
+	// keep HOME under our control even when XDG is set (defense in depth).
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	// Ensure Darwin path under HOME cannot accidentally exist from a prior run.
+	// (UserConfigDir on Darwin is $HOME/Library/Application Support.)
+	if runtime.GOOS == "darwin" {
+		// configRoot is still not used on Darwin; isolation is via empty HOME.
+		_ = configRoot
+	}
+
+	t.Chdir(cwd)
+	return cwd
 }

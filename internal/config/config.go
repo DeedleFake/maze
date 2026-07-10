@@ -185,8 +185,10 @@ func Parse(args []string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.ControlMode = strings.ToLower(cfg.ControlMode)
-	// Normalize texture path when it is a directory (not the "classic" name).
-	if !strings.EqualFold(cfg.TextureSet, "classic") && cfg.TextureSet != "" {
+	// Normalize built-in texture name; clean directory paths.
+	if strings.EqualFold(cfg.TextureSet, "classic") {
+		cfg.TextureSet = "classic"
+	} else if cfg.TextureSet != "" {
 		if clean, err := confineTexturePath(cfg.TextureSet); err == nil {
 			cfg.TextureSet = clean
 		}
