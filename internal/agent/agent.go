@@ -202,8 +202,10 @@ func (m *Mover) startMove(dir maze.Dir) {
 func (m *Mover) startTurn(newFacing maze.Dir) {
 	m.Phase = Turning
 	m.Progress = 0
+	m.JustFinishedTurn = false
 	m.FromYaw = m.Yaw
-	// Continuous ±90° so lerp never takes the long way for hand-rule turns.
+	// Continuous ±90° along the short arc under the South=0 yaw convention:
+	// maze-right decreases yaw, maze-left increases yaw (see signedTurnSteps).
 	delta := signedTurnSteps(m.Facing, newFacing)
 	m.ToYaw = m.FromYaw + float32(delta)*float32(math.Pi/2)
 	m.turnTarget = newFacing
@@ -260,19 +262,26 @@ func (m *Mover) advanceTurn(dt float32) {
 	m.Yaw = m.FromYaw + (m.ToYaw-m.FromYaw)*e
 }
 
-// signedTurnSteps returns -1, 0, +1, or +2 for the signed 90° steps from → to.
-// Wall-follow only issues ±90° turns; +2 covers a 180° request if ever needed.
+// signedTurnSteps returns the signed number of 90° yaw steps from → to.
+//
+// Yaw convention (forward = (sin yaw, 0, cos yaw)): South=0, East=+π/2,
+// North=π, West=−π/2. Maze Dir order North→East→South→West is +1 for a right
+// turn on the grid, but that right turn *decreases* yaw (North π → East π/2):
+//
+//	maze-right  → −1  (yaw −π/2)
+//	maze-left   → +1  (yaw +π/2)
+//	180°        → −2  (via right; wall-follow only issues ±90°)
 func signedTurnSteps(from, to maze.Dir) int {
 	d := (int(to) - int(from) + 4) % 4
 	switch d {
 	case 0:
 		return 0
 	case 1:
-		return 1 // right 90°
+		return -1 // right 90°: yaw decreases
 	case 2:
-		return 2 // 180°
+		return -2 // 180° via right
 	case 3:
-		return -1 // left 90°
+		return 1 // left 90°: yaw increases
 	default:
 		return 0
 	}

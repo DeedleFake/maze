@@ -2,6 +2,7 @@ package agent
 
 import (
 	"image"
+	"math"
 	"testing"
 
 	"maze/internal/maze"
@@ -284,4 +285,84 @@ func TestSpawnMatchesStart(t *testing.T) {
 	if m.Yaw != DirYaw(m.Facing) {
 		t.Fatalf("yaw=%v want %v", m.Yaw, DirYaw(m.Facing))
 	}
+}
+
+// TestTurnYawLerpDirection checks mid-turn yaw moves toward DirYaw(target)
+// along the short arc (South=0 convention: right decreases yaw, left increases).
+func TestTurnYawLerpDirection(t *testing.T) {
+	g := sealedGrid(1, 1)
+
+	// North → East is a right turn: yaw π → π/2 (decreasing).
+	m := Spawn(g, 2, 1, 1)
+	m.CellX, m.CellY = 0, 0
+	m.Facing = maze.North
+	m.Yaw = DirYaw(maze.North)
+	m.WorldPos = CellCenter(0, 0, 2)
+	m.Phase = Idle
+	m.JustFinishedTurn = false
+	m.startTurn(maze.East)
+	if m.JustFinishedTurn {
+		t.Fatal("startTurn should clear JustFinishedTurn")
+	}
+	from := m.FromYaw
+	to := m.ToYaw
+	if to >= from {
+		t.Fatalf("right North→East: ToYaw=%v should be < FromYaw=%v", to, from)
+	}
+	// Mid-turn (half of TurnSeconds=1).
+	m.Update(0.5, g, RightHand)
+	if m.Phase != Turning {
+		t.Fatalf("mid phase=%v want Turning", m.Phase)
+	}
+	// Mid yaw should lie strictly between FromYaw and ToYaw (decreasing).
+	if !(m.Yaw < from && m.Yaw > to) {
+		t.Fatalf("right mid yaw=%v not in (%v, %v)", m.Yaw, to, from)
+	}
+	// Closer to target East than the wrong-way North+π/2 would be.
+	target := DirYaw(maze.East) // π/2
+	if abs32(m.Yaw-target) >= abs32(m.Yaw-(from+float32(math.Pi/2))) {
+		t.Fatalf("right mid yaw=%v not progressing toward East %v", m.Yaw, target)
+	}
+	// Complete: snap to canonical East yaw.
+	m.Update(1, g, RightHand)
+	if m.Facing != maze.East || m.Yaw != DirYaw(maze.East) {
+		t.Fatalf("after right turn facing=%v yaw=%v", m.Facing, m.Yaw)
+	}
+	if !m.JustFinishedTurn {
+		t.Fatal("expected JustFinishedTurn after turn complete")
+	}
+
+	// North → West is a left turn: yaw π → 3π/2 continuous (= ToYaw), then snap to −π/2.
+	m.Facing = maze.North
+	m.Yaw = DirYaw(maze.North)
+	m.Phase = Idle
+	m.JustFinishedTurn = false
+	m.startTurn(maze.West)
+	from = m.FromYaw
+	to = m.ToYaw
+	if to <= from {
+		t.Fatalf("left North→West: ToYaw=%v should be > FromYaw=%v", to, from)
+	}
+	m.Update(0.5, g, LeftHand)
+	if m.Phase != Turning {
+		t.Fatalf("left mid phase=%v", m.Phase)
+	}
+	if !(m.Yaw > from && m.Yaw < to) {
+		t.Fatalf("left mid yaw=%v not in (%v, %v)", m.Yaw, from, to)
+	}
+	// Continuous target is FromYaw+π/2; wrong way would be FromYaw−π/2.
+	if abs32(m.Yaw-(from+float32(math.Pi/2))) >= abs32(m.Yaw-(from-float32(math.Pi/2))) {
+		t.Fatalf("left mid yaw=%v not progressing toward +π/2 from North", m.Yaw)
+	}
+	m.Update(1, g, LeftHand)
+	if m.Facing != maze.West || m.Yaw != DirYaw(maze.West) {
+		t.Fatalf("after left turn facing=%v yaw=%v", m.Facing, m.Yaw)
+	}
+}
+
+func abs32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

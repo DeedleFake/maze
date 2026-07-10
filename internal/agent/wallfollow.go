@@ -65,10 +65,7 @@ func NextAction(g *maze.Grid, x, y int, facing maze.Dir, hand Handedness, justFi
 	if g.Passable(x, y, other) {
 		return Action{Kind: ActionTurn, Dir: other}
 	}
-	// 5. Dead end → turn prefer (in place; may still face a wall).
-	// If prefer equals forward (impossible) or cell is fully sealed, still turn.
-	if prefer != facing {
-		return Action{Kind: ActionTurn, Dir: prefer}
-	}
-	return Action{Kind: ActionNone}
+	// 5. Dead end (or fully sealed) → turn prefer in place.
+	// prefer is always leftOf/rightOf(facing), never equal to facing.
+	return Action{Kind: ActionTurn, Dir: prefer}
 }
