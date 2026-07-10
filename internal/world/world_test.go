@@ -392,3 +392,141 @@ func TestPlayerSnapshotHandMatchesSession(t *testing.T) {
 		t.Fatalf("inverted snapshot invert=%v hand=%v", snap.Invert, snap.Hand)
 	}
 }
+
+func TestPropsStartAndExit(t *testing.T) {
+	w := New(testCfg(42))
+	props := w.Props()
+	if len(props) < 1 {
+		t.Fatal("expected at least Exit prop")
+	}
+
+	var exit *Prop
+	var start *Prop
+	for i := range props {
+		switch props[i].Kind {
+		case PropExit:
+			exit = &props[i]
+		case PropStart:
+			start = &props[i]
+		}
+	}
+	if exit == nil {
+		t.Fatal("missing PropExit")
+	}
+	if !exit.Alive {
+		t.Fatal("exit should be Alive")
+	}
+	g := w.Maze()
+	if exit.CellX != g.Exit.X || exit.CellY != g.Exit.Y {
+		t.Fatalf("exit prop at %d,%d want maze Exit %v", exit.CellX, exit.CellY, g.Exit)
+	}
+
+	// Start billboard is the open neighbor of Start (when passable).
+	sx, sy, ok := startBillboardCell(g)
+	if ok {
+		if start == nil {
+			t.Fatal("missing PropStart for open spawn facing")
+		}
+		if start.CellX != sx || start.CellY != sy {
+			t.Fatalf("start prop at %d,%d want billboard cell %d,%d",
+				start.CellX, start.CellY, sx, sy)
+		}
+		// Start cell itself must not hold the start billboard.
+		if start.CellX == g.Start.X && start.CellY == g.Start.Y {
+			t.Fatal("start billboard must be in the cell ahead, not on Start")
+		}
+	}
+
+	// Props slice is a copy — mutating it must not affect world.
+	props[0].Alive = false
+	if !w.Props()[0].Alive {
+		t.Fatal("Props() must return a defensive copy")
+	}
+}
+
+func TestPropsRebuildOnRegenerate(t *testing.T) {
+	w := New(testCfg(99))
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	firstExit := w.Maze().Exit
+	w.BeginExit()
+	w.Update(1.0, input.State{})
+	assertSeedConsistent(t, w)
+
+	// New maze: exit prop tracks the new Exit cell.
+	props := w.Props()
+	var exit *Prop
+	for i := range props {
+		if props[i].Kind == PropExit {
+			exit = &props[i]
+			break
+		}
+	}
+	if exit == nil {
+		t.Fatal("missing PropExit after regenerate")
+	}
+	if exit.CellX != w.Maze().Exit.X || exit.CellY != w.Maze().Exit.Y {
+		t.Fatalf("exit prop %d,%d != new Exit %v", exit.CellX, exit.CellY, w.Maze().Exit)
+	}
+	// Seed advanced so exit cell may change; at minimum props were rebuilt.
+	_ = firstExit
+}
+
+func TestExitTriggerViaIdleOnExitCell(t *testing.T) {
+	// Teleport player onto Exit while Idle and ensure checkTriggers begins exit.
+	w := New(testCfg(11))
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	ex, ey := w.Maze().Exit.X, w.Maze().Exit.Y
+	w.player.CellX, w.player.CellY = ex, ey
+	w.player.Snap()
+
+	w.checkTriggers()
+	if w.Phase() != PhaseLoweringWalls {
+		t.Fatalf("phase=%s want LoweringWalls after Idle on Exit", w.Phase())
+	}
+}
+
+func TestExitWhileInvertedPreservesOrientation(t *testing.T) {
+	// Design required test: force Invert=true, trigger exit → next Running still inverted.
+	w := New(testCfg(13))
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	w.SetSessionOrientation(true)
+	if !w.Invert() || w.Hand() != LeftHand {
+		t.Fatalf("setup invert=%v hand=%v", w.Invert(), w.Hand())
+	}
+
+	// Cell trigger path (not only BeginExit).
+	w.player.CellX, w.player.CellY = w.Maze().Exit.X, w.Maze().Exit.Y
+	w.player.Snap()
+	w.checkTriggers()
+	if w.Phase() != PhaseLoweringWalls {
+		t.Fatalf("phase=%s want LoweringWalls", w.Phase())
+	}
+
+	w.Update(1.0, input.State{}) // lower → generate → RaisingWalls
+	if w.MazeIndex() != 1 {
+		t.Fatalf("mazeIndex=%d want 1", w.MazeIndex())
+	}
+	assertSeedConsistent(t, w)
+	if w.Maze().Seed != w.SessionBaseSeed()+1 {
+		t.Fatalf("seed stream: Maze().Seed=%d want base+1=%d",
+			w.Maze().Seed, w.SessionBaseSeed()+1)
+	}
+
+	advanceToRunning(t, w, 20)
+	if !w.Invert() {
+		t.Fatal("Invert must persist across exit regenerate")
+	}
+	if w.Hand() != LeftHand {
+		t.Fatalf("Hand=%v want LeftHand after inverted exit cycle", w.Hand())
+	}
+	// Wall-follow hand used for agent must match session.
+	if w.Player().Hand != LeftHand {
+		t.Fatalf("Player snapshot Hand=%v want LeftHand", w.Player().Hand)
+	}
+}

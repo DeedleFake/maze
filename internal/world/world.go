@@ -76,6 +76,9 @@ type World struct {
 	// Auto agent (wall-follow). Respawned on each new maze; frozen outside Running.
 	player agent.Mover
 
+	// Pure prop placement (Start/Exit in PR 8; rocks/logos/rat in later PRs).
+	props []Prop
+
 	wallAnimSeconds float32
 }
 
@@ -142,14 +145,11 @@ func (w *World) Update(dt float32, in input.State) {
 	}
 }
 
-// stepRunning advances the wall-follow agent and fires the exit cycle when
-// the agent is Idle on the Exit cell (cell trigger; billboard is PR 8).
+// stepRunning advances the wall-follow agent then checks cell prop triggers
+// (exit smiley; rocks in a later PR).
 func (w *World) stepRunning(dt float32) {
 	w.player.Update(dt, w.grid, w.hand)
-	// Exit trigger: logical cell match while Idle (move completed into Exit).
-	if w.player.Phase == agent.Idle && w.player.AtCell(w.grid.Exit.X, w.grid.Exit.Y) {
-		w.BeginExit()
-	}
+	w.checkTriggers()
 }
 
 // respawnPlayer places the auto agent at maze Start facing an open passage.
@@ -176,6 +176,9 @@ func (w *World) Phase() Phase { return w.phase }
 
 // WallHeight returns the wall Y-scale factor in [0, 1].
 func (w *World) WallHeight() float32 { return w.wallHeight }
+
+// CellSize returns the configured world units per maze cell.
+func (w *World) CellSize() float32 { return w.cfg.CellSize }
 
 // Invert is the settled session upside-down flag (true after invert anim completes when upside-down).
 func (w *World) Invert() bool { return w.invert }
@@ -276,4 +279,5 @@ func (w *World) doGenerate() {
 		panic(fmt.Sprintf("world: generate: %v", err))
 	}
 	w.grid = g
+	w.placeProps()
 }
