@@ -162,15 +162,19 @@ func wallEndpoints(e WallEdge) (x0, y0, x1, y1 float32) {
 }
 
 // drawPlayerTriangle draws a filled isosceles triangle at (cx,cy) pointing along yaw.
+//
+// Vertices are submitted counter-clockwise (tip → left → right) so the triangle
+// is not culled by raylib's default GL_CULL_FACE after EndMode3D.
 func drawPlayerTriangle(cx, cy, yaw, size float32, col rl.Color) {
 	// Forward in map space (matches agent/render: +X East, +Z South → map +Y).
 	fx := float32(math.Sin(float64(yaw)))
 	fy := float32(math.Cos(float64(yaw)))
-	// Perpendicular (right).
+	// Player-right perpendicular: (fx,fy) rotated +90° in map space.
 	rx, ry := -fy, fx
 
 	tip := rl.NewVector2(cx+fx*size, cy+fy*size)
-	left := rl.NewVector2(cx-fx*size*0.55+rx*size*0.45, cy-fy*size*0.55+ry*size*0.45)
-	right := rl.NewVector2(cx-fx*size*0.55-rx*size*0.45, cy-fy*size*0.55-ry*size*0.45)
+	// Base: left = −rightPerp, right = +rightPerp (names match player sides).
+	left := rl.NewVector2(cx-fx*size*0.55-rx*size*0.45, cy-fy*size*0.55-ry*size*0.45)
+	right := rl.NewVector2(cx-fx*size*0.55+rx*size*0.45, cy-fy*size*0.55+ry*size*0.45)
 	rl.DrawTriangle(tip, left, right, col)
 }
