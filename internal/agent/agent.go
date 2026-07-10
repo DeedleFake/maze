@@ -108,6 +108,12 @@ func CellCenter(cx, cy int, cellSize float32) Vec3 {
 // Spawn places a Mover at the maze Start cell facing the first open passage
 // (East, South, West, North order — same as render.SpawnPose).
 func Spawn(g *maze.Grid, cellSize, moveSec, turnSec float32) Mover {
+	return SpawnAt(g, g.Start.X, g.Start.Y, cellSize, moveSec, turnSec)
+}
+
+// SpawnAt places a Mover at (cx, cy) facing the first open passage
+// (East, South, West, North). Used for the rat and any non-Start spawn.
+func SpawnAt(g *maze.Grid, cx, cy int, cellSize, moveSec, turnSec float32) Mover {
 	if cellSize <= 0 {
 		cellSize = 2
 	}
@@ -117,20 +123,21 @@ func Spawn(g *maze.Grid, cellSize, moveSec, turnSec float32) Mover {
 	if turnSec <= 0 {
 		turnSec = 0.5
 	}
-	sx, sy := g.Start.X, g.Start.Y
 	facing := maze.South
-	for _, d := range []maze.Dir{maze.East, maze.South, maze.West, maze.North} {
-		if g.Passable(sx, sy, d) {
-			facing = d
-			break
+	if g != nil && g.InBounds(cx, cy) {
+		for _, d := range []maze.Dir{maze.East, maze.South, maze.West, maze.North} {
+			if g.Passable(cx, cy, d) {
+				facing = d
+				break
+			}
 		}
 	}
 	return Mover{
 		Pose: Pose{
-			CellX:    sx,
-			CellY:    sy,
+			CellX:    cx,
+			CellY:    cy,
 			Facing:   facing,
-			WorldPos: CellCenter(sx, sy, cellSize),
+			WorldPos: CellCenter(cx, cy, cellSize),
 			Yaw:      DirYaw(facing),
 		},
 		Phase:       Idle,
