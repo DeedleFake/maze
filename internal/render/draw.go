@@ -9,11 +9,11 @@ import (
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
 
-// Draw renders the opaque 3D maze pass (and later alpha props).
+// Draw renders the opaque 3D maze pass then alpha billboards.
 //
 // Draw order (design):
 //  1. Opaque: walls (Y-scaled), floor, ceiling, globe walls — depth write ON
-//  2. Alpha / billboards (props) — later PRs
+//  2. Alpha / billboards (start, exit; later logos/rat) — depth test ON, mask OFF
 //  3. 2D overlay after EndMode3D — UI package
 //
 // Wall / globe models are drawn with scale (1, WallHeight, 1) about the floor
@@ -21,12 +21,7 @@ import (
 // stay bound to geometric planes across invert (camera Up only).
 //
 // cam should be built with CameraFromWorld / CameraFromPose using w.CameraUp().
-// pose is used only if callers rebuild cam each frame; Draw itself uses cam as given.
-//
-// res is reserved for billboards / props in later PRs.
 func Draw(w *world.World, res assets.Resources, models ModelSet, cam rl.Camera3D) {
-	_ = res
-
 	rl.BeginMode3D(cam)
 
 	// --- 1) Opaque maze ---
@@ -53,12 +48,10 @@ func Draw(w *world.World, res assets.Resources, models ModelSet, cam rl.Camera3D
 		rl.DrawModelEx(models.Globes, origin, axisY, 0, wallScale, rl.White)
 	}
 
-	// Polyhedra rocks (opaque) — later PR.
+	// Polyhedra rocks (opaque) — PR 10.
 
-	// --- 2) Alpha / billboard pass — later PRs (start, logos, rat, exit) ---
-	// rl.BeginBlendMode(rl.BlendAlpha)
-	// ...
-	// rl.EndBlendMode()
+	// --- 2) Alpha / billboard pass (start, exit; logos/rat later) ---
+	DrawBillboards(w, res, cam)
 
 	rl.EndMode3D()
 }
