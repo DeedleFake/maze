@@ -128,8 +128,10 @@ func BuildMazeModels(g *maze.Grid, globes []world.GlobeFace, res assets.Resource
 	vTiles := float32(g.Height)
 
 	var floorB, ceilB meshBuilder
-	// Floor: +Y normal, y=0.
-	floorB.addHPlane(x0, z0, x1, z1, 0, +1, uTiles, vTiles)
+	// Floor: +Y normal, slight y bias below wall bottoms to avoid depth fighting
+	// if a driver still rasterizes coplanar fragments (wall bottoms are omitted).
+	const floorY = float32(-0.001)
+	floorB.addHPlane(x0, z0, x1, z1, floorY, +1, uTiles, vTiles)
 	// Ceiling: −Y normal (faces corridor), y=wallH.
 	ceilB.addHPlane(x0, z0, x1, z1, wallH, -1, uTiles, vTiles)
 	ms.Floor = ms.modelFromCustomMesh(&floorB, res.Floor)

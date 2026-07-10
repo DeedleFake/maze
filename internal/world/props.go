@@ -13,9 +13,9 @@ type PropKind int
 const (
 	PropStart PropKind = iota
 	PropExit
-	PropRock
-	PropLogo
-	PropRatSpawn // initial cell only; living rat is an agent
+	PropRock     // invert polyhedron
+	PropLogo     // PR 9
+	PropRatSpawn // PR 9 — initial cell only; living rat is an agent
 )
 
 // Rock polyhedron type indices (match render.Rock* constants).
@@ -46,8 +46,6 @@ func (k PropKind) String() string {
 }
 
 // Prop is pure placement data for render and cell triggers.
-// Rocks are placed here; invert trigger / polyhedra draw land in PR 10.
-// Logos are cosmetic billboards. Rat spawn seeds the independent rat agent.
 type Prop struct {
 	Kind         PropKind
 	CellX, CellY int
@@ -55,9 +53,6 @@ type Prop struct {
 	Alive        bool    // false after rock consumed; exit stays until phase change
 	RockType     int     // polyhedron variant if Kind == PropRock (0..NumRockTypes-1)
 }
-
-// pGlobe is the per-undirected-internal-wall probability of a globe decal.
-const pGlobe = 0.08
 
 // Props returns the current prop list (may be empty before first generate).
 // The slice is a copy so callers cannot mutate world state.
@@ -70,23 +65,17 @@ func (w *World) Props() []Prop {
 	return out
 }
 
-// placeProps builds the deterministic prop list and globe faces for the current maze.
-//
-// Order (design): Exit + Start billboard → shuffle free cells → rocks → logos →
-// rat spawn → undirected internal wall globe rolls.
+// placeProps builds the deterministic prop list for the current maze.
+// Exit + Start always; rocks when RocksEnabled (design prop placement).
+// Logos, rat, and globes land in PR 9.
 func (w *World) placeProps() {
 	g := w.grid
 	if g == nil {
 		w.props = nil
-		w.globeFaces = nil
 		return
 	}
 
-	// Same two-stream PCG construction as maze generation, but a fresh stream
-	// (placement does not share consumption with the generator).
-	rng := rand.New(rand.NewPCG(uint64(g.Seed), uint64(g.Seed)^0x9e3779b97f4a7c15))
-
-	props := make([]Prop, 0, 16)
+	props := make([]Prop, 0, 8)
 
 	// Exit smiley occupies the Exit cell (cell trigger target).
 	props = append(props, Prop{
@@ -97,11 +86,11 @@ func (w *World) placeProps() {
 	})
 
 	// Start billboard: cell ahead of Start along the same open passage used by Spawn.
-	var startBX, startBY int
-	startBillboardOK := false
+	var startBillX, startBillY int
+	hasStartBill := false
 	if sx, sy, ok := startBillboardCell(g); ok {
-		startBX, startBY = sx, sy
-		startBillboardOK = true
+		startBillX, startBillY = sx, sy
+		hasStartBill = true
 		props = append(props, Prop{
 			Kind:  PropStart,
 			CellX: sx,
@@ -111,9 +100,19 @@ func (w *World) placeProps() {
 		})
 	}
 
-	// Candidates: every cell except Start, Exit, and the Start billboard cell.
+	if w.cfg.RocksEnabled {
+		props = append(props, placeRocks(g, hasStartBill, startBillX, startBillY)...)
+	}
+
+	w.props = props
+}
+
+// placeRocks returns deterministic rock props for g (design: PCG from grid.Seed).
+// Candidates exclude Start, Exit, and the Start billboard cell.
+// nRocks = max(1, width*height/40); reduced if candidates are short.
+func placeRocks(g *maze.Grid, hasStartBill bool, startBillX, startBillY int) []Prop {
 	type cell struct{ x, y int }
-	candidates := make([]cell, 0, g.Width*g.Height)
+	cands := make([]cell, 0, g.Width*g.Height)
 	for y := 0; y < g.Height; y++ {
 		for x := 0; x < g.Width; x++ {
 			if x == g.Start.X && y == g.Start.Y {
@@ -122,136 +121,42 @@ func (w *World) placeProps() {
 			if x == g.Exit.X && y == g.Exit.Y {
 				continue
 			}
-			if startBillboardOK && x == startBX && y == startBY {
+			if hasStartBill && x == startBillX && y == startBillY {
 				continue
 			}
-			candidates = append(candidates, cell{x, y})
+			cands = append(cands, cell{x, y})
 		}
 	}
-	rng.Shuffle(len(candidates), func(i, j int) {
-		candidates[i], candidates[j] = candidates[j], candidates[i]
-	})
+	if len(cands) == 0 {
+		return nil
+	}
 
-	nRocks, nLogos, nRat := propCounts(g.Width, g.Height, w.cfg.RocksEnabled, w.cfg.LogosEnabled, w.cfg.RatEnabled)
-	nRocks, nLogos, nRat = fitPropCounts(nRocks, nLogos, nRat, len(candidates))
+	rng := rand.New(rand.NewPCG(uint64(g.Seed), uint64(g.Seed)^0x9e3779b97f4a7c15))
+	// Fisher–Yates shuffle.
+	for i := len(cands) - 1; i > 0; i-- {
+		j := rng.IntN(i + 1)
+		cands[i], cands[j] = cands[j], cands[i]
+	}
 
-	idx := 0
-	for i := 0; i < nRocks && idx < len(candidates); i++ {
-		c := candidates[idx]
-		idx++
-		props = append(props, Prop{
+	nRocks := g.Width * g.Height / 40
+	if nRocks < 1 {
+		nRocks = 1
+	}
+	if nRocks > len(cands) {
+		nRocks = len(cands)
+	}
+
+	out := make([]Prop, 0, nRocks)
+	for i := 0; i < nRocks; i++ {
+		out = append(out, Prop{
 			Kind:     PropRock,
-			CellX:    c.x,
-			CellY:    c.y,
+			CellX:    cands[i].x,
+			CellY:    cands[i].y,
 			Alive:    true,
 			RockType: rng.IntN(NumRockTypes),
 		})
 	}
-	for i := 0; i < nLogos && idx < len(candidates); i++ {
-		c := candidates[idx]
-		idx++
-		props = append(props, Prop{
-			Kind:  PropLogo,
-			CellX: c.x,
-			CellY: c.y,
-			Alive: true,
-		})
-	}
-	if nRat > 0 && idx < len(candidates) {
-		c := candidates[idx]
-		// idx++ not needed past this assignment
-		props = append(props, Prop{
-			Kind:  PropRatSpawn,
-			CellX: c.x,
-			CellY: c.y,
-			Alive: true,
-		})
-	}
-
-	w.props = props
-	w.globeFaces = placeGlobeFaces(g, rng)
-}
-
-// propCounts returns desired rock/logo/rat counts from maze size and config flags.
-//
-//	nRocks = max(1, width*height/40) when rocks enabled else 0
-//	nLogos = clamp(width*height/80, 1, 3) when logos enabled else 0
-//	nRat   = 1 when rat enabled else 0
-func propCounts(width, height int, rocks, logos, rat bool) (nRocks, nLogos, nRat int) {
-	area := width * height
-	if rocks {
-		nRocks = max(1, area/40)
-	}
-	if logos {
-		nLogos = clampInt(area/80, 1, 3)
-	}
-	if rat {
-		nRat = 1
-	}
-	return nRocks, nLogos, nRat
-}
-
-// fitPropCounts reduces counts when candidates are scarce: logos first, then rocks,
-// then rat (design: reduce logos first, then rocks; disable rat if no cell left).
-func fitPropCounts(nRocks, nLogos, nRat, available int) (int, int, int) {
-	if available < 0 {
-		available = 0
-	}
-	need := nRocks + nLogos + nRat
-	if need <= available {
-		return nRocks, nLogos, nRat
-	}
-	excess := need - available
-	if excess > 0 {
-		cut := min(nLogos, excess)
-		nLogos -= cut
-		excess -= cut
-	}
-	if excess > 0 {
-		cut := min(nRocks, excess)
-		nRocks -= cut
-		excess -= cut
-	}
-	if excess > 0 {
-		nRat = 0
-	}
-	return nRocks, nLogos, nRat
-}
-
-func clampInt(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
-}
-
-// placeGlobeFaces rolls each undirected **internal** wall once at pGlobe.
-// Boundary perimeter walls are skipped. At most one GlobeFace per undirected edge
-// (North/West emission from the higher/east-er endpoint covers each edge once).
-func placeGlobeFaces(g *maze.Grid, rng *rand.Rand) []GlobeFace {
-	if g == nil {
-		return nil
-	}
-	faces := make([]GlobeFace, 0, 8)
-	for y := 0; y < g.Height; y++ {
-		for x := 0; x < g.Width; x++ {
-			// Internal North wall: neighbor (x, y-1) exists when y > 0.
-			if y > 0 && g.HasWall(x, y, maze.North) && rng.Float64() < pGlobe {
-				faces = append(faces, GlobeFace{CellX: x, CellY: y, Dir: maze.North})
-			}
-			// Internal West wall: neighbor (x-1, y) exists when x > 0.
-			if x > 0 && g.HasWall(x, y, maze.West) && rng.Float64() < pGlobe {
-				faces = append(faces, GlobeFace{CellX: x, CellY: y, Dir: maze.West})
-			}
-		}
-	}
-	if len(faces) == 0 {
-		return nil
-	}
-	return faces
+	return out
 }
 
 // spawnFacing returns the first open passage from Start (E,S,W,N — matches agent.Spawn).
