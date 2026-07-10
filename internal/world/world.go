@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"maze/internal/agent"
 	"maze/internal/config"
 	"maze/internal/input"
 	"maze/internal/maze"
@@ -41,14 +42,13 @@ func (p Phase) String() string {
 	}
 }
 
-// Handedness is the wall-follow prefer-hand for the session.
-// Lives on World (not agents); survives maze regenerate.
-// agent.Handedness will alias or replace this when the agent package lands.
-type Handedness int
+// Handedness is the session wall-follow prefer-hand (alias of agent.Handedness).
+// Lives on World (not on agent.Pose); survives maze regenerate.
+type Handedness = agent.Handedness
 
 const (
-	RightHand Handedness = iota
-	LeftHand
+	RightHand = agent.RightHand
+	LeftHand  = agent.LeftHand
 )
 
 // defaultWallAnimSeconds is raise/lower duration (~1–1.5 s in design).
@@ -72,6 +72,9 @@ type World struct {
 	invert  bool
 	hand    Handedness
 	invertT float32 // 0..1 during PhaseInverting only (transient)
+
+	// Auto agent (wall-follow). Respawned on each new maze; frozen outside Running.
+	player agent.Mover
 
 	wallAnimSeconds float32
 }
@@ -104,12 +107,13 @@ func New(cfg config.Config) *World {
 		wallAnimSeconds: defaultWallAnimSeconds,
 	}
 	w.doGenerate()
+	w.respawnPlayer()
 	w.phase = PhaseRaisingWalls
 	return w
 }
 
-// Update advances phase animations by dt seconds.
-// Input is accepted for API shape; agents/triggers arrive in later PRs.
+// Update advances phase animations and the auto agent by dt seconds.
+// Input is accepted for API shape; player control lands in a later PR.
 func (w *World) Update(dt float32, in input.State) {
 	_ = in
 	if dt < 0 {
@@ -122,18 +126,35 @@ func (w *World) Update(dt float32, in input.State) {
 		// to Generating without a matching grid (e.g. future callers).
 		if w.grid == nil || w.grid.Seed != w.currentSeed() {
 			w.doGenerate()
+			w.respawnPlayer()
 		}
 		w.wallHeight = 0
 		w.phase = PhaseRaisingWalls
 	case PhaseRaisingWalls:
 		w.stepRaise(dt)
 	case PhaseRunning:
-		// Agents and prop triggers land in later PRs.
+		w.stepRunning(dt)
 	case PhaseInverting:
+		// Motion frozen for all agents during invert (design).
 		w.stepInvert(dt)
 	case PhaseLoweringWalls:
 		w.stepLower(dt)
 	}
+}
+
+// stepRunning advances the wall-follow agent and fires the exit cycle when
+// the agent is Idle on the Exit cell (cell trigger; billboard is PR 8).
+func (w *World) stepRunning(dt float32) {
+	w.player.Update(dt, w.grid, w.hand)
+	// Exit trigger: logical cell match while Idle (move completed into Exit).
+	if w.player.Phase == agent.Idle && w.player.AtCell(w.grid.Exit.X, w.grid.Exit.Y) {
+		w.BeginExit()
+	}
+}
+
+// respawnPlayer places the auto agent at maze Start facing an open passage.
+func (w *World) respawnPlayer() {
+	w.player = agent.Spawn(w.grid, w.cfg.CellSize, w.cfg.MoveSeconds, w.cfg.TurnSeconds)
 }
 
 // Maze returns the current grid (never nil after New).
@@ -161,6 +182,16 @@ func (w *World) Invert() bool { return w.invert }
 
 // Hand is the session wall-follow hand (RightHand when not inverted).
 func (w *World) Hand() Handedness { return w.hand }
+
+// Player returns a snapshot of the auto agent pose plus session orientation.
+// Invert/Hand on the snapshot are denormalized copies for HUD convenience.
+func (w *World) Player() agent.Snapshot {
+	return agent.Snapshot{
+		Pose:   w.player.Pose,
+		Invert: w.invert,
+		Hand:   w.hand,
+	}
+}
 
 // InvertT is 0..1 during Inverting; otherwise 0 or 1 matching settled Invert.
 func (w *World) InvertT() float32 {
