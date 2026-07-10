@@ -12,6 +12,13 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Print(err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	rl.InitWindow(800, 600, "Maze")
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
@@ -21,7 +28,9 @@ func main() {
 	// GPU textures need an active OpenGL context (after InitWindow).
 	res, err := assets.Load(textureDir())
 	if err != nil {
-		log.Fatal(err)
+		// Return so deferred CloseWindow runs; main exits non-zero.
+		// Do not log.Fatal here — os.Exit skips defers.
+		return err
 	}
 	defer res.Unload()
 
@@ -33,6 +42,7 @@ func main() {
 		rl.ClearBackground(rl.Black)
 		rl.EndDrawing()
 	}
+	return nil
 }
 
 // textureDir returns "assets/textures" when that directory exists (cwd-relative),

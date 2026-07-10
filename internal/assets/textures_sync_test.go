@@ -5,29 +5,20 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"maze/internal/assets"
 )
 
-// classic basenames that must exist in both texture trees.
-var textureNames = []string{
-	"wall.png",
-	"floor.png",
-	"ceiling.png",
-	"wall_globe.png",
-	"start.png",
-	"exit.png",
-	"rat.png",
-	"opengl_logo.png",
-}
-
 // TestTextureTreesInSync ensures assets/textures/ (design/shipping layout) and
-// internal/assets/textures/ (//go:embed sources) stay byte-identical.
+// internal/assets/textures/ (//go:embed sources) stay byte-identical for every
+// name in assets.ClassicTextureNames.
 //
 // Pure test: no raylib build tag. go test cwd is this package directory.
 func TestTextureTreesInSync(t *testing.T) {
 	embedDir := "textures"
 	shipDir := filepath.Join("..", "..", "assets", "textures")
 
-	for _, name := range textureNames {
+	for _, name := range assets.ClassicTextureNames {
 		embedPath := filepath.Join(embedDir, name)
 		shipPath := filepath.Join(shipDir, name)
 

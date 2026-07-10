@@ -26,19 +26,8 @@ import (
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
 
-// Texture file basenames (classic set).
-const (
-	NameWall       = "wall.png"
-	NameFloor      = "floor.png"
-	NameCeiling    = "ceiling.png"
-	NameWallGlobe  = "wall_globe.png"
-	NameStart      = "start.png"
-	NameExit       = "exit.png"
-	NameRat        = "rat.png"
-	NameOpenGLLogo = "opengl_logo.png"
-)
-
-// classicNames is the full set Load attempts, in stable order for errors.
+// classicNames is the full set Load attempts. Order and names must match
+// ClassicTextureNames (see names.go); enforced in init.
 var classicNames = []struct {
 	name     string
 	tileable bool
@@ -53,6 +42,19 @@ var classicNames = []struct {
 	{NameExit, false, genExit, func(r *Resources, t rl.Texture2D) { r.Exit = t }},
 	{NameRat, false, genRat, func(r *Resources, t rl.Texture2D) { r.Rat = t }},
 	{NameOpenGLLogo, false, genOpenGLLogo, func(r *Resources, t rl.Texture2D) { r.OpenGLLogo = t }},
+}
+
+func init() {
+	if len(classicNames) != len(ClassicTextureNames) {
+		panic(fmt.Sprintf("assets: classicNames (%d) != ClassicTextureNames (%d)",
+			len(classicNames), len(ClassicTextureNames)))
+	}
+	for i, e := range classicNames {
+		if e.name != ClassicTextureNames[i] {
+			panic(fmt.Sprintf("assets: classicNames[%d]=%q != ClassicTextureNames[%d]=%q",
+				i, e.name, i, ClassicTextureNames[i]))
+		}
+	}
 }
 
 // Resources holds loaded GPU textures. Call Unload when finished.
