@@ -1,0 +1,28 @@
+# Binaries
+/maze
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test / coverage
+*.out
+*.test
+coverage.*
+
+# Go workspace (local only)
+go.work
+go.work.sum
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*~
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Local config / runtime
+maze.toml
