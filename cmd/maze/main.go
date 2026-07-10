@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 
 	"maze/internal/assets"
 	"maze/internal/config"
@@ -51,11 +52,10 @@ func run() error {
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
 
-	// Prefer design-layout dir when present (local art iteration from repo root).
-	// Embed + procedural still cover missing files / packaged binary runs.
 	// GPU textures need an active OpenGL context (after InitWindow).
-	// TextureSet override lands fully in PR 13; for now prefer classic dir when present.
-	res, err := assets.Load(textureDir())
+	// texture_set / -texture-set: "classic" prefers assets/textures when present,
+	// else embed + procedural; any other value is a validated override directory.
+	res, err := assets.Load(textureDir(cfg))
 	if err != nil {
 		// Return so deferred CloseWindow runs; main exits non-zero.
 		// Do not log.Fatal here — os.Exit skips defers.
@@ -74,9 +74,13 @@ func run() error {
 	return nil
 }
 
-// textureDir returns "assets/textures" when that directory exists (cwd-relative),
-// otherwise "" so Load uses embed + procedural only.
-func textureDir() string {
+// textureDir resolves the assets.Load override directory from cfg.TextureSet.
+// "classic" uses assets/textures when that cwd-relative dir exists, else ""
+// (embed + procedural). Custom paths are used as-is (already validated/cleaned).
+func textureDir(cfg config.Config) string {
+	if !strings.EqualFold(cfg.TextureSet, "classic") {
+		return cfg.TextureSet
+	}
 	const dir = "assets/textures"
 	st, err := os.Stat(dir)
 	if err == nil && st.IsDir() {

@@ -3,6 +3,8 @@ package config
 import (
 	"errors"
 	"flag"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -238,9 +240,252 @@ func TestEffectiveQuitOnInput(t *testing.T) {
 }
 
 func TestTextureSetRejectDotDot(t *testing.T) {
+	cases := []string{
+		"../escape",
+		"foo/../../escape",
+		"..",
+		filepath.Join("a", "..", "..", "b"),
+	}
+	for _, path := range cases {
+		t.Run(path, func(t *testing.T) {
+			cfg := Defaults()
+			cfg.TextureSet = path
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("expected error for texture set %q", path)
+			}
+		})
+	}
+}
+
+func TestTextureSetAccepts(t *testing.T) {
+	cases := []string{
+		"classic",
+		"Classic",
+		"assets/textures",
+		filepath.Join("assets", "textures"),
+		"./assets/textures",
+	}
+	for _, path := range cases {
+		t.Run(path, func(t *testing.T) {
+			cfg := Defaults()
+			cfg.TextureSet = path
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("Validate(%q) = %v", path, err)
+			}
+		})
+	}
+}
+
+func TestConfineTexturePath(t *testing.T) {
+	got, err := confineTexturePath("assets/textures/../textures")
+	if err != nil {
+		t.Fatalf("confineTexturePath: %v", err)
+	}
+	want := filepath.Clean("assets/textures/../textures")
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if _, err := confineTexturePath("../nope"); err == nil {
+		t.Fatal("expected error for ../nope")
+	}
+}
+
+func TestApplyTOMLFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "maze.toml")
+	content := `
+version = 1
+width = 24
+height = 20
+seed = 99
+mode = "play"
+show_map = true
+sound = false
+texture_set = "assets/textures"
+fov = 75.5
+quit_on_input = true
+rat = false
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	cfg := Defaults()
-	cfg.TextureSet = "../escape"
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("expected error for .. path")
+	if err := applyTOMLFile(path, &cfg); err != nil {
+		t.Fatalf("applyTOMLFile: %v", err)
+	}
+	if cfg.Width != 24 || cfg.Height != 20 {
+		t.Errorf("size = %dx%d, want 24x20", cfg.Width, cfg.Height)
+	}
+	if cfg.Seed != 99 {
+		t.Errorf("Seed = %d, want 99", cfg.Seed)
+	}
+	if cfg.ControlMode != "play" {
+		t.Errorf("ControlMode = %q, want play", cfg.ControlMode)
+	}
+	if !cfg.ShowMap {
+		t.Error("ShowMap should be true")
+	}
+	if cfg.Sound {
+		t.Error("Sound should be false")
+	}
+	if cfg.TextureSet != "assets/textures" {
+		t.Errorf("TextureSet = %q", cfg.TextureSet)
+	}
+	if cfg.FOV != 75.5 {
+		t.Errorf("FOV = %v, want 75.5", cfg.FOV)
+	}
+	if cfg.QuitOnInput == nil || !*cfg.QuitOnInput {
+		t.Error("QuitOnInput should be true")
+	}
+	if cfg.RatEnabled {
+		t.Error("RatEnabled should be false")
+	}
+	// Unset keys keep defaults.
+	if cfg.WindowW != 1280 {
+		t.Errorf("WindowW = %d, want default 1280", cfg.WindowW)
+	}
+}
+
+func TestApplyTOMLPartialKeepsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "partial.toml")
+	if err := os.WriteFile(path, []byte("width = 32\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Defaults()
+	if err := applyTOMLFile(path, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Width != 32 {
+		t.Errorf("Width = %d, want 32", cfg.Width)
+	}
+	if cfg.Height != 16 {
+		t.Errorf("Height = %d, want default 16", cfg.Height)
+	}
+	if cfg.ControlMode != ModeAuto {
+		t.Errorf("ControlMode = %q, want auto", cfg.ControlMode)
+	}
+}
+
+func TestApplyTOMLUnsupportedVersion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bad.toml")
+	if err := os.WriteFile(path, []byte("version = 99\nwidth = 16\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Defaults()
+	err := applyTOMLFile(path, &cfg)
+	if err == nil {
+		t.Fatal("expected version error")
+	}
+	if !strings.Contains(err.Error(), "version") {
+		t.Errorf("error %q should mention version", err)
+	}
+}
+
+func TestApplyTOMLInvalidSyntax(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bad.toml")
+	if err := os.WriteFile(path, []byte("width = [not valid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Defaults()
+	if err := applyTOMLFile(path, &cfg); err == nil {
+		t.Fatal("expected parse error")
+	}
+}
+
+func TestParseCLIOverridesTOML(t *testing.T) {
+	dir := isolateConfigLookup(t)
+	// Write maze.toml in a temp dir and chdir so loadFile finds it.
+	path := filepath.Join(dir, "maze.toml")
+	content := `
+version = 1
+width = 20
+height = 20
+mode = "auto"
+sound = false
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Parse([]string{"-width", "32", "-mode", "play"})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Width != 32 {
+		t.Errorf("Width = %d, want CLI 32 (over file 20)", cfg.Width)
+	}
+	if cfg.Height != 20 {
+		t.Errorf("Height = %d, want file 20", cfg.Height)
+	}
+	if cfg.ControlMode != ModePlay {
+		t.Errorf("ControlMode = %q, want play from CLI", cfg.ControlMode)
+	}
+	if cfg.Sound {
+		t.Error("Sound should be false from file")
+	}
+}
+
+func TestParseLoadsMazeTOML(t *testing.T) {
+	dir := isolateConfigLookup(t)
+	if err := os.WriteFile(filepath.Join(dir, "maze.toml"), []byte(`
+version = 1
+width = 12
+mode = "hybrid"
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Parse(nil)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Width != 12 {
+		t.Errorf("Width = %d, want 12", cfg.Width)
+	}
+	if cfg.ControlMode != ModeHybrid {
+		t.Errorf("ControlMode = %q, want hybrid", cfg.ControlMode)
+	}
+}
+
+func TestParseNoConfigFile(t *testing.T) {
+	isolateConfigLookup(t)
+	cfg, err := Parse(nil)
+	if err != nil {
+		t.Fatalf("Parse with no file: %v", err)
+	}
+	if cfg.Width != 16 {
+		t.Errorf("Width = %d, want default 16", cfg.Width)
+	}
+}
+
+// isolateConfigLookup chdirs to a temp dir and points XDG_CONFIG_HOME at another
+// empty tree so loadFile cannot see the repo maze.toml or the developer's config.
+func isolateConfigLookup(t *testing.T) string {
+	t.Helper()
+	cwd := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(cwd)
+	return cwd
+}
+
+func TestParseTextureSetFlag(t *testing.T) {
+	cfg, err := Parse([]string{"-texture-set", "assets/textures"})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	want := filepath.Clean("assets/textures")
+	if cfg.TextureSet != want {
+		t.Errorf("TextureSet = %q, want %q", cfg.TextureSet, want)
+	}
+}
+
+func TestParseTextureSetRejectsDotDot(t *testing.T) {
+	_, err := Parse([]string{"-texture-set", "../escape"})
+	if err == nil {
+		t.Fatal("expected error for -texture-set ../escape")
 	}
 }

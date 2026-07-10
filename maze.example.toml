@@ -1,0 +1,48 @@
+# Example maze configuration (optional).
+# Copy to ./maze.toml (gitignored) or $UserConfigDir/maze/maze.toml.
+# Lookup: ./maze.toml, then $UserConfigDir/maze/maze.toml.
+# Priority: CLI flags override this file; missing keys use built-in defaults.
+# Unknown keys are ignored.
+
+version = 1
+
+# Maze size in cells (inclusive range 8–128).
+width = 16
+height = 16
+
+# RNG seed; 0 = time-based once per process.
+seed = 0
+
+# Control mode: "auto" | "play" | "hybrid"
+mode = "auto"
+
+# HUD / display
+show_map = false
+show_compass = false
+show_fps = false
+fullscreen = false
+vsync = true
+window_w = 1280
+window_h = 720
+
+# "classic" (built-in / embed) or a directory of PNGs (path must not escape via ..).
+texture_set = "classic"
+
+# Audio and input
+sound = true
+# quit_on_input = true   # optional; default is true only for auto+fullscreen
+mouse_look = false
+invert_mouse_y = false
+
+# Timing (seconds) and camera
+move_seconds = 0.5
+turn_seconds = 0.5
+invert_seconds = 0.6
+cell_size = 2.0
+wall_thickness = 0.25
+fov = 60.0
+
+# Props
+rat = true
+rocks = true
+logos = true
