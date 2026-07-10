@@ -6,7 +6,7 @@
 | **Author** | TBD |
 | **Date** | 2026-07-09 |
 | **Status** | Draft (revised ×3; open questions closed by user) |
-| **Stack** | Go 1.22+ · [gen2brain/raylib-go](https://github.com/gen2brain/raylib-go) · OpenGL (via raylib) |
+| **Stack** | Go 1.26+ · [gen2brain/raylib-go](https://github.com/gen2brain/raylib-go) · OpenGL (via raylib) |
 | **Workspace** | `/home/deedles/devel/maze` (greenfield) |
 | **Module path (v1)** | `maze` (local module; rename to a hosted path when published) |
 
@@ -150,11 +150,11 @@ flowchart TB
 
 ```
 maze/                          # module path: maze
-├── go.mod                     # module maze; go 1.22
+├── go.mod                     # module maze; go 1.26
 ├── go.sum
 ├── README.md
 ├── LICENSE
-├── Makefile                   # common targets: build, test, run, assets
+├── Makefile                   # common targets: build, test, fix, modernize, run, assets
 ├── .github/
 │   └── workflows/
 │       ├── test.yml           # early: make test (pure packages only; no raylib)
@@ -1136,8 +1136,9 @@ Single binary; revert artifact. Config version forward-compatible.
 | Type | Approach |
 |------|----------|
 | Smoke | Manual `go run ./cmd/maze -width 8 -seed 1` |
-| CI | `make test` / pure package list on Ubuntu from first logic PR; optional xvfb later for cmd smoke |
+| CI | `make test` / pure package list on Ubuntu from first logic PR (Go **1.26** image); optional xvfb later for cmd smoke |
 | Race | `go test -race` on the same pure package paths as `make test` |
+| Modernize | Periodic `go fix` / optional CI modernize (golangci-lint) so pure packages stay on current idioms |
 
 ### Fidelity checklist (manual QA)
 
@@ -1178,10 +1179,12 @@ Single binary; revert artifact. Config version forward-compatible.
 ```
 module maze
 
-go 1.22
+go 1.26
 
 require github.com/gen2brain/raylib-go/raylib <pinned-version>
 ```
+
+**Toolchain:** Pin the module to **Go 1.26** (latest at design time) so the codebase can use current language and standard-library APIs and the revamped `go fix` modernizer suite. Prefer `go 1.26` in `go.mod` rather than an older baseline that would force older idioms.
 
 **System packages (CGO / OpenGL):** as in raylib-go docs (mesa/X11/Wayland on Linux; Xcode CLT on macOS; MinGW/MSVC on Windows).
 
@@ -1204,13 +1207,34 @@ run:
 
 vet:
 	go vet ./...
+
+# Go 1.26+ modernizers: apply safe language/stdlib upgrades
+fix:
+	go fix ./...
+
+# Optional: report modernize diagnostics without applying (golangci-lint or gopls)
+# Requires: golangci-lint with modernize enabled, or analysis via go tool
+modernize:
+	golangci-lint run --enable-only=modernize ./...
 ```
+
+### Tooling: modernize / `go fix`
+
+Go **1.26** rewrites `go fix` around the analysis framework and ships **modernizers** that update code to newer language and library idioms (safe, applyable fixes). Use them proactively:
+
+| Tool | Role |
+|------|------|
+| `go fix ./...` | Apply the standard modernizer suite project-wide (Makefile `fix`) |
+| **modernize** (golangci-lint / gopls) | Surface the same class of suggestions as diagnostics in CI/editor without necessarily auto-applying |
+| `go vet` | Correctness-oriented checks (keep separate from style modernizers) |
+
+**Practice:** run `make fix` periodically and before large refactors; optionally wire `modernize` into CI as a non-blocking or blocking check once the pure packages exist. Prefer writing new code with 1.26-era APIs (`math/rand/v2`, `errors.AsType` where appropriate, `new(expr)` pointer sugar if used, etc.) so modernizers mostly stay quiet.
 
 ### CI (split)
 
 | Workflow | When | What |
 |----------|------|------|
-| `test.yml` | From **PR 1** (skeleton) / required once `internal/maze` exists (**PR 3**) | `go test` on **pure packages only** (no raylib): `./internal/maze`, `agent`, `collision`, `config`, `world`, `input` — **not** `./internal/platform/...` or `./internal/render/...` unless a display/CGO job is added later |
+| `test.yml` | From **PR 1** (skeleton) / required once `internal/maze` exists (**PR 3**) | `go test` on **pure packages only** (no raylib): `./internal/maze`, `agent`, `collision`, `config`, `world`, `input` — **not** `./internal/platform/...` or `./internal/render/...` unless a display/CGO job is added later. Toolchain: **Go 1.26**. Optional job step: `go fix -diff` or modernize (see Makefile) to catch stale idioms. |
 | `release.yml` | Late (release PR) | Native builds windows/mac/linux; upload artifacts |
 
 ### Distribution
@@ -1271,7 +1295,8 @@ All other v1 defaults remain as in [Key Decisions](#key-decisions).
 | Assets (audio) | **Minimal SFX for 1.0** (footstep, turn, exit); `Sound` default **true**; silent/stub fallback if missing | User decision; classic atmosphere without a full soundtrack |
 | Module path | Keep **`module maze`** until hosted path exists | User decision; no rename until publish |
 | Windows `.scr` | **Never** ship `.scr` packaging | User decision; permanent non-goal |
-| Go version | Go 1.22; `math/rand/v2` | Unblocks PR 1 |
+| Go version | **Go 1.26**; `math/rand/v2` and other current stdlib/language features | Latest stable; enables `go fix` modernizers and newer APIs |
+| Modernize tooling | `go fix` (1.26+) + optional **modernize** linter (golangci-lint / gopls) | Keep idioms current without ad-hoc style churn |
 | Config surface | CLI + TOML; no in-app menu v1 | Scope control |
 | Globe decals | ~8% of wall faces via seed RNG | Closed earlier |
 | CI | Early `make test` on explicit pure packages; multi-OS release late | Never `go test ./internal/...` for logic CI (that path includes raylib pkgs) |
@@ -1287,7 +1312,10 @@ All other v1 defaults remain as in [Key Decisions](#key-decisions).
 - [gen2brain/raylib-go](https://github.com/gen2brain/raylib-go) — bindings, platform requirements  
 - [raylib examples](https://www.raylib.com/examples.html) — first-person camera/maze, mesh generation, billboards  
 - [XScreenSaver Maze3D](https://www.jwz.org/xscreensaver/) — prior open recreation  
-- Maze algorithms: Recursive Backtracker / DFS (Kruskal/Prim future)
+- Maze algorithms: Recursive Backtracker / DFS (Kruskal/Prim future)  
+- [Go 1.26 Release Notes](https://go.dev/doc/go1.26) — toolchain, revamped `go fix` modernizers  
+- [Using go fix to modernize Go code](https://go.dev/blog/gofix) — modernizer workflow  
+- [golang.org/x/tools/go/analysis/passes/modernize](https://pkg.go.dev/golang.org/x/tools/go/analysis/passes/modernize) — modernize analyzers (also via gopls / golangci-lint)
 
 ---
 
@@ -1300,9 +1328,9 @@ Incremental, independently reviewable pull requests. Each PR must leave `main` *
 ### PR 1: Repository skeleton, window bootstrap, and CI stub
 
 - **Title:** `chore: initialize Go module, raylib window, layout, and test workflow`
-- **Files/components:** `go.mod` (`module maze`, go 1.22), `cmd/maze/main.go`, `Makefile` (`test` = pure packages only), `README.md`, `LICENSE`, `.gitignore`, `.github/workflows/test.yml` (`make test`), package stubs including pure `internal/input` and empty `internal/platform/rlinput`
+- **Files/components:** `go.mod` (`module maze`, **go 1.26**), `cmd/maze/main.go`, `Makefile` (`test` = pure packages only; `fix` / optional `modernize`), `README.md`, `LICENSE`, `.gitignore`, `.github/workflows/test.yml` (`make test`, Go 1.26), package stubs including pure `internal/input` and empty `internal/platform/rlinput`
 - **Dependencies:** None
-- **Description:** Pin raylib-go; black window titled “Maze”; ESC quits. Document CGO system deps. CI runs `make test` on Ubuntu (pure package list only—never `go test ./internal/...`, which would pull raylib once graphics packages exist).
+- **Description:** Pin raylib-go; black window titled “Maze”; ESC quits. Document CGO system deps and Go 1.26 toolchain. CI runs `make test` on Ubuntu (pure package list only—never `go test ./internal/...`, which would pull raylib once graphics packages exist). Document `make fix` (`go fix`) and optional modernize linter for ongoing idiom hygiene.
 
 ### PR 2: Configuration system (CLI)
 
