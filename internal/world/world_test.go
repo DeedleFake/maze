@@ -338,3 +338,57 @@ func TestPhaseString(t *testing.T) {
 		t.Fatalf("String=%q", PhaseRunning.String())
 	}
 }
+
+func TestAutoAgentReachesExitAndBeginsCycle(t *testing.T) {
+	cfg := testCfg(42)
+	cfg.Width = 8
+	cfg.Height = 8
+	cfg.MoveSeconds = 0.01
+	cfg.TurnSeconds = 0.01
+	w := New(cfg)
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	startSnap := w.Player()
+	if startSnap.CellX != w.Maze().Start.X || startSnap.CellY != w.Maze().Start.Y {
+		t.Fatalf("player at %d,%d want Start %v", startSnap.CellX, startSnap.CellY, w.Maze().Start)
+	}
+
+	// Wall-follow until exit trigger lowers walls (or timeout).
+	in := input.State{}
+	for i := 0; i < 100000; i++ {
+		w.Update(1.0, in)
+		if w.Phase() == PhaseLoweringWalls || w.Phase() == PhaseRaisingWalls {
+			if w.MazeIndex() < 1 && w.Phase() == PhaseRaisingWalls {
+				// Full lower with large dt may already have regenerated.
+			}
+			break
+		}
+		if w.Phase() != PhaseRunning {
+			t.Fatalf("unexpected phase %s during solve", w.Phase())
+		}
+	}
+	// After enough steps the exit cycle must have started (seed advanced or lowering).
+	if w.MazeIndex() == 0 && w.Phase() == PhaseRunning {
+		t.Fatal("auto agent never triggered exit cycle")
+	}
+	// Orientation still upright for this seed stream.
+	if w.Invert() || w.Hand() != RightHand {
+		t.Fatalf("orient invert=%v hand=%v", w.Invert(), w.Hand())
+	}
+}
+
+func TestPlayerSnapshotHandMatchesSession(t *testing.T) {
+	w := New(testCfg(1))
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+	snap := w.Player()
+	if snap.Invert || snap.Hand != RightHand {
+		t.Fatalf("snapshot invert=%v hand=%v", snap.Invert, snap.Hand)
+	}
+	w.SetSessionOrientation(true)
+	snap = w.Player()
+	if !snap.Invert || snap.Hand != LeftHand {
+		t.Fatalf("inverted snapshot invert=%v hand=%v", snap.Invert, snap.Hand)
+	}
+}

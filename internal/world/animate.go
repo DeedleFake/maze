@@ -16,7 +16,7 @@ func (w *World) stepRaise(dt float32) {
 // stepLower advances wall height 1→0, then advances the seed stream, generates
 // the next maze, and enters RaisingWalls (mirrors New). MazeIndex and Maze().Seed
 // stay consistent — no one-frame lag with a stale grid.
-// Session Invert/Hand are intentionally left unchanged.
+// Session Invert/Hand are intentionally left unchanged; agent respawns at Start.
 func (w *World) stepLower(dt float32) {
 	sec := w.wallAnimSeconds
 	if sec <= 0 {
@@ -27,6 +27,7 @@ func (w *World) stepLower(dt float32) {
 		w.wallHeight = 0
 		w.mazeIndex++
 		w.doGenerate()
+		w.respawnPlayer()
 		w.phase = PhaseRaisingWalls
 	}
 }

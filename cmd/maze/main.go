@@ -56,9 +56,6 @@ func main() {
 	models := render.BuildMazeModels(w.Maze(), w.GlobeFaces(), res, cfg.CellSize, cfg.WallThickness)
 	defer models.Unload()
 
-	// Fixed spawn camera until agent pose lands (PR 7).
-	pose := render.SpawnPose(w.Maze(), cfg.CellSize)
-
 	// WindowShouldClose is true on the window close button and on ESC
 	// (raylib default exit key). Later PRs may SetExitKey(0) and route
 	// quit through input.State.Quit / shouldQuit instead.
@@ -71,9 +68,16 @@ func main() {
 		if w.Maze().Seed != prevSeed {
 			models.Unload()
 			models = render.BuildMazeModels(w.Maze(), w.GlobeFaces(), res, cfg.CellSize, cfg.WallThickness)
-			pose = render.SpawnPose(w.Maze(), cfg.CellSize)
 		}
 
+		// Camera follows the auto agent pose; Up from session orientation.
+		snap := w.Player()
+		pose := render.Pose{
+			X:   snap.WorldPos.X,
+			Y:   snap.WorldPos.Y,
+			Z:   snap.WorldPos.Z,
+			Yaw: snap.Yaw,
+		}
 		cam := render.CameraFromWorld(w, pose, cfg.FOV)
 
 		rl.BeginDrawing()
@@ -81,8 +85,9 @@ func main() {
 		render.Draw(w, res, models, cam)
 
 		// Debug HUD (phase / wall height) until ui package lands.
-		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v",
-			w.Phase(), w.WallHeight(), w.Maze().Seed, w.Invert())
+		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v  cell=%d,%d",
+			w.Phase(), w.WallHeight(), w.Maze().Seed, w.Invert(),
+			snap.CellX, snap.CellY)
 		rl.DrawText(line, 16, 16, 20, rl.RayWhite)
 		if cfg.ShowFPS {
 			rl.DrawFPS(int32(cfg.WindowW)-100, 16)
