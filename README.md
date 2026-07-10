@@ -64,10 +64,25 @@ refactors. Optionally surface the same class of suggestions via the
 [modernize](https://pkg.go.dev/golang.org/x/tools/go/analysis/passes/modernize)
 analyzer (golangci-lint or gopls) without auto-applying.
 
+## Textures
+
+Classic recreated PNGs (not Microsoft originals) ship in two places that must
+stay identical:
+
+| Path | Role |
+|------|------|
+| `internal/assets/textures/` | `//go:embed` sources (rebuild required after edits) |
+| `assets/textures/` | Design/shipping layout; used at runtime when present via `Load("assets/textures")` |
+
+`assets.Load(dir)` resolution per file: override dir → embed → procedural
+`GenImage*` fallback. A pure test (`TestTextureTreesInSync`) fails if the two
+trees diverge.
+
 ## Current status
 
-Skeleton: black window titled **Maze**, ESC quits. Logic packages and maze
-generation land in follow-up work.
+Black window titled **Maze**, ESC quits. The raylib build loads and unloads the
+classic texture set after `InitWindow` (nothing drawn with them yet). Logic
+packages and maze generation land in follow-up work.
 
 ## License
 
