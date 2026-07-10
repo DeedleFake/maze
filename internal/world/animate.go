@@ -13,7 +13,9 @@ func (w *World) stepRaise(dt float32) {
 	}
 }
 
-// stepLower advances wall height 1→0 then enters Generating (seed advanced).
+// stepLower advances wall height 1→0, then advances the seed stream, generates
+// the next maze, and enters RaisingWalls (mirrors New). MazeIndex and Maze().Seed
+// stay consistent — no one-frame lag with a stale grid.
 // Session Invert/Hand are intentionally left unchanged.
 func (w *World) stepLower(dt float32) {
 	sec := w.wallAnimSeconds
@@ -24,7 +26,8 @@ func (w *World) stepLower(dt float32) {
 	if w.wallHeight <= 0 {
 		w.wallHeight = 0
 		w.mazeIndex++
-		w.phase = PhaseGenerating
+		w.doGenerate()
+		w.phase = PhaseRaisingWalls
 	}
 }
 
@@ -36,12 +39,13 @@ func (w *World) stepInvert(dt float32) {
 	}
 	w.invertT += dt / sec
 	if w.invertT >= 1 {
-		w.invertT = 1
 		w.invert = !w.invert
 		if w.invert {
 			w.hand = LeftHand
+			w.invertT = 1
 		} else {
 			w.hand = RightHand
+			w.invertT = 0
 		}
 		w.phase = PhaseRunning
 	}

@@ -29,6 +29,19 @@ func advanceToRunning(t *testing.T, w *World, maxSteps int) {
 	t.Fatalf("did not reach Running after %d steps; phase=%s wall=%.2f", maxSteps, w.Phase(), w.WallHeight())
 }
 
+// assertSeedConsistent checks Maze().Seed matches the seed stream.
+func assertSeedConsistent(t *testing.T, w *World) {
+	t.Helper()
+	want := w.SessionBaseSeed() + w.MazeIndex()
+	if w.Maze() == nil {
+		t.Fatal("Maze is nil")
+	}
+	if w.Maze().Seed != want {
+		t.Fatalf("Maze().Seed=%d want SessionBaseSeed+MazeIndex=%d (base=%d index=%d)",
+			w.Maze().Seed, want, w.SessionBaseSeed(), w.MazeIndex())
+	}
+}
+
 func TestNewStartsRaisingThenRunning(t *testing.T) {
 	w := New(testCfg(42))
 	if w.Phase() != PhaseRaisingWalls {
@@ -37,9 +50,7 @@ func TestNewStartsRaisingThenRunning(t *testing.T) {
 	if w.WallHeight() != 0 {
 		t.Fatalf("after New: wallHeight=%v want 0", w.WallHeight())
 	}
-	if w.Maze() == nil {
-		t.Fatal("Maze is nil after New")
-	}
+	assertSeedConsistent(t, w)
 	if w.Maze().Seed != 42 {
 		t.Fatalf("first maze seed=%d want 42", w.Maze().Seed)
 	}
@@ -62,6 +73,30 @@ func TestNewStartsRaisingThenRunning(t *testing.T) {
 	}
 }
 
+func TestNewSeedZeroResolvesOnce(t *testing.T) {
+	cfg := testCfg(0)
+	w := New(cfg)
+	base := w.SessionBaseSeed()
+	if base == 0 {
+		t.Fatal("Seed 0 must resolve to non-zero sessionBaseSeed")
+	}
+	if w.Maze().Seed != base {
+		t.Fatalf("first Maze().Seed=%d want SessionBaseSeed=%d", w.Maze().Seed, base)
+	}
+	assertSeedConsistent(t, w)
+	// cfg.Seed left 0; stream uses resolved base, not re-reading time on regenerate.
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+	w.BeginExit()
+	w.Update(1.0, input.State{})
+	if w.SessionBaseSeed() != base {
+		t.Fatalf("sessionBaseSeed changed after regenerate: %d want %d", w.SessionBaseSeed(), base)
+	}
+	if w.Maze().Seed != base+1 {
+		t.Fatalf("second maze seed=%d want %d", w.Maze().Seed, base+1)
+	}
+}
+
 func TestPhaseMachineExitCycle(t *testing.T) {
 	w := New(testCfg(100))
 	// Speed up wall anim for the test.
@@ -73,22 +108,20 @@ func TestPhaseMachineExitCycle(t *testing.T) {
 		t.Fatalf("after BeginExit: phase=%s", w.Phase())
 	}
 
-	// Lower fully → Generating
+	// Lower fully → generate + RaisingWalls in the same step (no seed/grid lag).
 	w.Update(1.0, input.State{})
-	if w.Phase() != PhaseGenerating {
-		t.Fatalf("after full lower: phase=%s want Generating", w.Phase())
+	if w.Phase() != PhaseRaisingWalls {
+		t.Fatalf("after full lower: phase=%s want RaisingWalls", w.Phase())
 	}
 	if w.MazeIndex() != 1 {
 		t.Fatalf("mazeIndex=%d want 1", w.MazeIndex())
 	}
-
-	// Generate → RaisingWalls
-	w.Update(0, input.State{})
-	if w.Phase() != PhaseRaisingWalls {
-		t.Fatalf("after generate: phase=%s want RaisingWalls", w.Phase())
-	}
 	if w.WallHeight() != 0 {
-		t.Fatalf("after generate wallHeight=%v want 0", w.WallHeight())
+		t.Fatalf("after regenerate wallHeight=%v want 0", w.WallHeight())
+	}
+	assertSeedConsistent(t, w)
+	if w.Maze().Seed != 101 {
+		t.Fatalf("after regenerate seed=%d want 101", w.Maze().Seed)
 	}
 
 	advanceToRunning(t, w, 10)
@@ -105,25 +138,20 @@ func TestSeedStream(t *testing.T) {
 	if got := w.SessionBaseSeed(); got != base {
 		t.Fatalf("SessionBaseSeed=%d want %d", got, base)
 	}
-	if w.Maze().Seed != base {
-		t.Fatalf("maze 0 seed=%d want %d", w.Maze().Seed, base)
-	}
+	assertSeedConsistent(t, w)
 	if w.MazeIndex() != 0 {
 		t.Fatalf("mazeIndex=%d want 0", w.MazeIndex())
 	}
 
 	advanceToRunning(t, w, 20)
 
-	// Two regenerates: seeds base+1, base+2
+	// Two regenerates: seeds base+1, base+2 — consistent immediately after lower.
 	for i := int64(1); i <= 2; i++ {
 		w.BeginExit()
-		// lower
-		w.Update(1.0, input.State{})
-		if w.Phase() != PhaseGenerating {
-			t.Fatalf("regenerate %d: expected Generating got %s", i, w.Phase())
+		w.Update(1.0, input.State{}) // lower → generate → RaisingWalls
+		if w.Phase() != PhaseRaisingWalls {
+			t.Fatalf("regenerate %d: expected RaisingWalls got %s", i, w.Phase())
 		}
-		// generate
-		w.Update(0, input.State{})
 		wantSeed := base + i
 		if w.Maze().Seed != wantSeed {
 			t.Fatalf("maze %d seed=%d want %d", i, w.Maze().Seed, wantSeed)
@@ -131,6 +159,7 @@ func TestSeedStream(t *testing.T) {
 		if w.MazeIndex() != i {
 			t.Fatalf("mazeIndex=%d want %d", w.MazeIndex(), i)
 		}
+		assertSeedConsistent(t, w)
 		advanceToRunning(t, w, 20)
 	}
 
@@ -142,43 +171,65 @@ func TestSeedStream(t *testing.T) {
 }
 
 func TestInvertPersistenceAcrossRegenerate(t *testing.T) {
-	w := New(testCfg(7))
-	w.wallAnimSeconds = 0.1
-	advanceToRunning(t, w, 20)
+	t.Run("inverted", func(t *testing.T) {
+		w := New(testCfg(7))
+		w.wallAnimSeconds = 0.1
+		advanceToRunning(t, w, 20)
 
-	// Force inverted session (as if a rock was hit earlier).
-	w.SetSessionOrientation(true)
-	if !w.Invert() || w.Hand() != LeftHand {
-		t.Fatalf("setup invert=%v hand=%v", w.Invert(), w.Hand())
-	}
-	_, uy, _ := w.CameraUp()
-	if uy != -1 {
-		t.Fatalf("CameraUp Y=%v want -1 when inverted", uy)
-	}
+		w.SetSessionOrientation(true)
+		if !w.Invert() || w.Hand() != LeftHand {
+			t.Fatalf("setup invert=%v hand=%v", w.Invert(), w.Hand())
+		}
+		_, uy, _ := w.CameraUp()
+		if uy != -1 {
+			t.Fatalf("CameraUp Y=%v want -1 when inverted", uy)
+		}
 
-	// Exit → regenerate → raise → running; orientation must remain.
-	w.BeginExit()
-	w.Update(1.0, input.State{}) // lower → Generating
-	w.Update(0, input.State{})   // generate → RaisingWalls
-	advanceToRunning(t, w, 20)
+		w.BeginExit()
+		w.Update(1.0, input.State{}) // lower → generate → RaisingWalls
+		assertSeedConsistent(t, w)
+		advanceToRunning(t, w, 20)
 
-	if w.Phase() != PhaseRunning {
-		t.Fatalf("phase=%s want Running", w.Phase())
-	}
-	if !w.Invert() {
-		t.Fatal("Invert must persist across regenerate")
-	}
-	if w.Hand() != LeftHand {
-		t.Fatalf("Hand=%v want LeftHand after regenerate while inverted", w.Hand())
-	}
-	// New maze advanced seed, but orientation kept.
-	if w.MazeIndex() != 1 {
-		t.Fatalf("mazeIndex=%d want 1", w.MazeIndex())
-	}
-	_, uy, _ = w.CameraUp()
-	if uy != -1 {
-		t.Fatalf("CameraUp Y=%v want -1 after regenerate while inverted", uy)
-	}
+		if w.Phase() != PhaseRunning {
+			t.Fatalf("phase=%s want Running", w.Phase())
+		}
+		if !w.Invert() {
+			t.Fatal("Invert must persist across regenerate")
+		}
+		if w.Hand() != LeftHand {
+			t.Fatalf("Hand=%v want LeftHand after regenerate while inverted", w.Hand())
+		}
+		if w.MazeIndex() != 1 {
+			t.Fatalf("mazeIndex=%d want 1", w.MazeIndex())
+		}
+		_, uy, _ = w.CameraUp()
+		if uy != -1 {
+			t.Fatalf("CameraUp Y=%v want -1 after regenerate while inverted", uy)
+		}
+	})
+
+	t.Run("upright", func(t *testing.T) {
+		w := New(testCfg(8))
+		w.wallAnimSeconds = 0.1
+		advanceToRunning(t, w, 20)
+		if w.Invert() || w.Hand() != RightHand {
+			t.Fatalf("setup invert=%v hand=%v", w.Invert(), w.Hand())
+		}
+
+		w.BeginExit()
+		w.Update(1.0, input.State{})
+		advanceToRunning(t, w, 20)
+
+		if w.Invert() {
+			t.Fatal("upright Invert must stay false across regenerate")
+		}
+		if w.Hand() != RightHand {
+			t.Fatalf("Hand=%v want RightHand after upright regenerate", w.Hand())
+		}
+		if w.MazeIndex() != 1 {
+			t.Fatalf("mazeIndex=%d want 1", w.MazeIndex())
+		}
+	})
 }
 
 func TestInvertAnimationTogglesSession(t *testing.T) {
@@ -223,16 +274,25 @@ func TestInvertAnimationTogglesSession(t *testing.T) {
 	if w.InvertT() != 1 {
 		t.Fatalf("settled InvertT=%v want 1", w.InvertT())
 	}
+	if w.invertT != 1 {
+		t.Fatalf("internal invertT=%v want 1 when settled inverted", w.invertT)
+	}
 	_, uy, _ = w.CameraUp()
 	if uy != -1 {
 		t.Fatalf("settled CameraUp Y=%v want -1", uy)
 	}
 
-	// Second invert flips back.
+	// Second invert flips back; internal invertT matches upright.
 	w.BeginInvert()
 	w.Update(1.0, input.State{})
 	if w.Invert() || w.Hand() != RightHand {
 		t.Fatalf("second invert invert=%v hand=%v", w.Invert(), w.Hand())
+	}
+	if w.InvertT() != 0 {
+		t.Fatalf("settled upright InvertT=%v want 0", w.InvertT())
+	}
+	if w.invertT != 0 {
+		t.Fatalf("internal invertT=%v want 0 when settled upright", w.invertT)
 	}
 }
 
@@ -242,6 +302,30 @@ func TestBeginExitNoopOutsideRunning(t *testing.T) {
 	w.BeginExit()
 	if w.Phase() != PhaseRaisingWalls {
 		t.Fatalf("BeginExit during raise changed phase to %s", w.Phase())
+	}
+}
+
+func TestBeginInvertNoopOutsideRunning(t *testing.T) {
+	w := New(testCfg(2))
+	// Still RaisingWalls
+	w.BeginInvert()
+	if w.Phase() != PhaseRaisingWalls {
+		t.Fatalf("BeginInvert during raise changed phase to %s", w.Phase())
+	}
+	if w.invertT != 0 {
+		t.Fatalf("BeginInvert outside Running set invertT=%v", w.invertT)
+	}
+
+	// During LoweringWalls
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+	w.BeginExit()
+	if w.Phase() != PhaseLoweringWalls {
+		t.Fatalf("setup phase=%s want LoweringWalls", w.Phase())
+	}
+	w.BeginInvert()
+	if w.Phase() != PhaseLoweringWalls {
+		t.Fatalf("BeginInvert during lower changed phase to %s", w.Phase())
 	}
 }
 

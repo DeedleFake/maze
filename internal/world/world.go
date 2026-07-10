@@ -76,9 +76,17 @@ type World struct {
 }
 
 // New builds a World from cfg only (no assets / raylib).
-// Seed 0 becomes time.Now().UnixNano() once for the session base.
+//
+// cfg must already be valid (e.g. from config.Load / config.Parse). New also
+// calls cfg.Validate and panics with "world: invalid config: …" if not, so
+// package tests and other direct callers fail loudly instead of at Generate.
+//
+// Seed 0 becomes time.Now().UnixNano() once for the session base (not per maze).
 // Eagerly generates the first maze and enters RaisingWalls at wall height 0.
 func New(cfg config.Config) *World {
+	if err := cfg.Validate(); err != nil {
+		panic(fmt.Sprintf("world: invalid config: %v", err))
+	}
 	base := cfg.Seed
 	if base == 0 {
 		base = time.Now().UnixNano()
@@ -108,7 +116,12 @@ func (w *World) Update(dt float32, in input.State) {
 	}
 	switch w.phase {
 	case PhaseGenerating:
-		w.doGenerate()
+		// Safety path: normal exit cycle generates inside stepLower before
+		// RaisingWalls (same as New). This branch only runs if phase is set
+		// to Generating without a matching grid (e.g. future callers).
+		if w.grid == nil || w.grid.Seed != w.currentSeed() {
+			w.doGenerate()
+		}
 		w.wallHeight = 0
 		w.phase = PhaseRaisingWalls
 	case PhaseRaisingWalls:
@@ -149,14 +162,16 @@ func (w *World) InvertT() float32 {
 }
 
 // CameraUp returns the camera up vector for render.
-// Settled: (0,±1,0) from Invert. During Inverting: eased intermediate.
+// Settled: (0,±1,0) from Invert. During Inverting: intermediate up.
+// Progress is linear in invertT for scaffolding; smoothstep can land with
+// invert polish (design PR 10) without changing endpoints.
 func (w *World) CameraUp() (x, y, z float32) {
 	startY := float32(1)
 	if w.invert {
 		startY = -1
 	}
 	if w.phase == PhaseInverting {
-		// Linear ease from startY toward -startY over invertT ∈ [0,1].
+		// Linear: startY → -startY over invertT ∈ [0,1].
 		y := startY * (1 - 2*w.invertT)
 		return 0, y, 0
 	}
