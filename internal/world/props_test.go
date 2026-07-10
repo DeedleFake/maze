@@ -104,7 +104,7 @@ func TestPropsExclusiveCellsAndExcludedZones(t *testing.T) {
 		switch p.Kind {
 		case PropRock:
 			rocks++
-			if p.RockType < 0 || p.RockType >= nRockTypes {
+			if p.RockType < 0 || p.RockType >= NumRockTypes {
 				t.Fatalf("RockType=%d out of range", p.RockType)
 			}
 			if !p.Alive {

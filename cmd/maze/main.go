@@ -10,8 +10,9 @@ import (
 
 	"maze/internal/assets"
 	"maze/internal/config"
-	"maze/internal/input"
+	"maze/internal/platform/rlinput"
 	"maze/internal/render"
+	"maze/internal/ui"
 	"maze/internal/world"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
@@ -60,14 +61,27 @@ func main() {
 	poly := render.LoadPolyhedra()
 	defer poly.Unload()
 
+	// Runtime overlay toggles (initialized from config; M flips map).
+	showMap := cfg.ShowMap
+	showCompass := cfg.ShowCompass
+	hudOpts := ui.Options{
+		ShowCompass: showCompass,
+		ShowFPS:     cfg.ShowFPS,
+		ShowDebug:   true,
+	}
+
 	// WindowShouldClose is true on the window close button and on ESC
 	// (raylib default exit key). Later PRs may SetExitKey(0) and route
 	// quit through input.State.Quit / shouldQuit instead.
 	for !rl.WindowShouldClose() {
 		dt := rl.GetFrameTime()
-		// Input sampling lands fully with platform/rlinput; empty State for now.
+		in := rlinput.Sample()
+		if in.ToggleMap {
+			showMap = !showMap
+		}
+
 		prevSeed := w.Maze().Seed
-		w.Update(dt, input.State{})
+		w.Update(dt, in)
 
 		if w.Maze().Seed != prevSeed {
 			models.Unload()
@@ -89,14 +103,13 @@ func main() {
 		rl.ClearBackground(rl.Black)
 		render.Draw(w, res, models, poly, cam)
 
-		// Debug HUD (phase / wall height) until ui package lands.
-		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v  cell=%d,%d",
-			w.Phase(), w.WallHeight(), w.Maze().Seed, w.Invert(),
-			snap.CellX, snap.CellY)
-		rl.DrawText(line, 16, 16, 20, rl.RayWhite)
-		if cfg.ShowFPS {
-			rl.DrawFPS(int32(cfg.WindowW)-100, 16)
+		// 2D overlays after EndMode3D (map + HUD/compass).
+		if showMap {
+			render.DrawMapOverlay(w, 0) // 0 → default ~200px top-right
 		}
+		hudOpts.ShowCompass = showCompass
+		ui.Draw(w, cfg, hudOpts)
+
 		rl.EndDrawing()
 	}
 }
