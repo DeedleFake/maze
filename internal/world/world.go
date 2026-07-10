@@ -76,8 +76,14 @@ type World struct {
 	// Auto agent (wall-follow). Respawned on each new maze; frozen outside Running.
 	player agent.Mover
 
-	// Pure prop placement (Start/Exit in PR 8; rocks/logos/rat in later PRs).
-	props []Prop
+	// Optional second wall-follow agent (rat). hasRat is false when disabled or
+	// no free cell remained after rock/logo placement.
+	rat    agent.Mover
+	hasRat bool
+
+	// Pure prop placement (Start/Exit/rocks/logos/rat spawn) and globe wall faces.
+	props      []Prop
+	globeFaces []GlobeFace
 
 	wallAnimSeconds float32
 }
@@ -111,6 +117,7 @@ func New(cfg config.Config) *World {
 	}
 	w.doGenerate()
 	w.respawnPlayer()
+	w.respawnRat()
 	w.phase = PhaseRaisingWalls
 	return w
 }
@@ -130,6 +137,7 @@ func (w *World) Update(dt float32, in input.State) {
 		if w.grid == nil || w.grid.Seed != w.currentSeed() {
 			w.doGenerate()
 			w.respawnPlayer()
+			w.respawnRat()
 		}
 		w.wallHeight = 0
 		w.phase = PhaseRaisingWalls
@@ -151,6 +159,8 @@ func (w *World) Update(dt float32, in input.State) {
 // Idle in that cell. Pre-Update check runs before decide() so wall-follow cannot
 // walk off Exit before the trigger; post-Update catches move/turn completion
 // that becomes Idle on a prop this tick.
+//
+// The rat is a second wall-follow agent (faster ticks); it does not fire props.
 func (w *World) stepRunning(dt float32) {
 	if w.player.Phase == agent.Idle {
 		w.checkTriggers()
@@ -160,6 +170,10 @@ func (w *World) stepRunning(dt float32) {
 	}
 	w.player.Update(dt, w.grid, w.hand)
 	w.checkTriggers() // arrival: became Idle on prop this tick
+	if w.hasRat {
+		// Same session hand as the player; ~2× decision rate via shorter move/turn.
+		w.rat.Update(dt, w.grid, w.hand)
+	}
 }
 
 // respawnPlayer places the auto agent at maze Start facing an open passage.
@@ -167,19 +181,56 @@ func (w *World) respawnPlayer() {
 	w.player = agent.Spawn(w.grid, w.cfg.CellSize, w.cfg.MoveSeconds, w.cfg.TurnSeconds)
 }
 
+// ratSpeedMul is the design ~2× decision rate for the rat (half move/turn seconds).
+const ratSpeedMul = 2
+
+// respawnRat places the rat agent on PropRatSpawn if one was placed this maze.
+func (w *World) respawnRat() {
+	w.hasRat = false
+	var rx, ry int
+	found := false
+	for i := range w.props {
+		if w.props[i].Kind == PropRatSpawn && w.props[i].Alive {
+			rx, ry = w.props[i].CellX, w.props[i].CellY
+			found = true
+			break
+		}
+	}
+	if !found || w.grid == nil {
+		return
+	}
+	move := w.cfg.MoveSeconds / ratSpeedMul
+	turn := w.cfg.TurnSeconds / ratSpeedMul
+	if move <= 0 {
+		move = w.cfg.MoveSeconds
+	}
+	if turn <= 0 {
+		turn = w.cfg.TurnSeconds
+	}
+	w.rat = agent.SpawnAt(w.grid, rx, ry, w.cfg.CellSize, move, turn)
+	w.hasRat = true
+}
+
 // Maze returns the current grid (never nil after New).
 func (w *World) Maze() *maze.Grid { return w.grid }
 
 // GlobeFace marks one undirected wall edge that should use the globe texture
-// instead of brick (mesh partition: Walls XOR Globes). Placement lands in PR 9.
+// instead of brick (mesh partition: Walls XOR Globes).
 type GlobeFace struct {
 	CellX, CellY int
 	Dir          maze.Dir
 }
 
 // GlobeFaces returns wall edges textured with the globe decal.
-// Empty until deterministic prop/globe placement lands (PR 9).
-func (w *World) GlobeFaces() []GlobeFace { return nil }
+// The slice is a defensive copy so callers cannot mutate world state.
+func (w *World) GlobeFaces() []GlobeFace {
+	if len(w.globeFaces) == 0 {
+		return nil
+	}
+	out := make([]GlobeFace, len(w.globeFaces))
+	copy(out, w.globeFaces)
+	return out
+}
 
 // Phase returns the current lifecycle phase.
 func (w *World) Phase() Phase { return w.phase }
@@ -205,6 +256,22 @@ func (w *World) Player() agent.Snapshot {
 		Hand:   w.hand,
 	}
 }
+
+// Rat returns a snapshot of the rat agent when one is active this maze.
+// ok is false when the rat is disabled or no spawn cell was available.
+func (w *World) Rat() (snap agent.Snapshot, ok bool) {
+	if !w.hasRat {
+		return agent.Snapshot{}, false
+	}
+	return agent.Snapshot{
+		Pose:   w.rat.Pose,
+		Invert: w.invert,
+		Hand:   w.hand,
+	}, true
+}
+
+// HasRat reports whether a living rat agent exists for the current maze.
+func (w *World) HasRat() bool { return w.hasRat }
 
 // InvertT is 0..1 during Inverting; otherwise 0 or 1 matching settled Invert.
 func (w *World) InvertT() float32 {

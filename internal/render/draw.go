@@ -13,7 +13,7 @@ import (
 //
 // Draw order (design):
 //  1. Opaque: walls (Y-scaled), floor, ceiling, globe walls — depth write ON
-//  2. Alpha / billboards (start, exit; later logos/rat) — depth test ON, mask OFF
+//  2. Alpha / billboards (start, logos, rat, exit) — depth test ON, mask OFF
 //  3. 2D overlay after EndMode3D — UI package
 //
 // Wall / globe models are drawn with scale (1, WallHeight, 1) about the floor
@@ -50,7 +50,7 @@ func Draw(w *world.World, res assets.Resources, models ModelSet, cam rl.Camera3D
 
 	// Polyhedra rocks (opaque) — PR 10.
 
-	// --- 2) Alpha / billboard pass (start, exit; logos/rat later) ---
+	// --- 2) Alpha / billboard pass (start, logos, rat, exit) ---
 	DrawBillboards(w, res, cam)
 
 	rl.EndMode3D()
