@@ -9,6 +9,8 @@ import (
 	"os"
 
 	"maze/internal/config"
+	"maze/internal/input"
+	"maze/internal/world"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
@@ -39,12 +41,25 @@ func main() {
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
 
+	w := world.New(cfg)
+
 	// WindowShouldClose is true on the window close button and on ESC
 	// (raylib default exit key). Later PRs may SetExitKey(0) and route
 	// quit through input.State.Quit / shouldQuit instead.
 	for !rl.WindowShouldClose() {
+		dt := rl.GetFrameTime()
+		// Input sampling lands fully with platform/rlinput; empty State for now.
+		w.Update(dt, input.State{})
+
 		rl.BeginDrawing()
 		rl.ClearBackground(rl.Black)
+		// Phase + wall height debug so the binary is visibly alive before 3D.
+		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v",
+			w.Phase(), w.WallHeight(), w.Maze().Seed, w.Invert())
+		rl.DrawText(line, 16, 16, 20, rl.RayWhite)
+		if cfg.ShowFPS {
+			rl.DrawFPS(int32(cfg.WindowW)-100, 16)
+		}
 		rl.EndDrawing()
 	}
 }
