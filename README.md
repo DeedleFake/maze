@@ -160,6 +160,30 @@ auto-solve or play → exit regenerate (invert-aware), rocks, map HUD, minimal
 SFX, and screensaver quit-on-input. Ship as a normal desktop binary (not
 `.scr`).
 
+## Releases
+
+Multi-platform binaries are built on **version tag** pushes (e.g. `v0.1.0`) by
+[`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+1. Tag and push (semver-style `v*`):
+   ```bash
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+2. CI runs a **native** matrix (Linux amd64, Windows amd64, macOS arm64) with:
+   ```bash
+   go build -tags=raylib ./cmd/maze
+   ```
+3. Artifacts attach to the GitHub Release as:
+   - `maze-v0.1.0-linux-amd64`
+   - `maze-v0.1.0-windows-amd64.exe`
+   - `maze-v0.1.0-darwin-arm64`
+   - `SHA256SUMS` (checksums for all binaries)
+
+Pure logic CI stays in [`.github/workflows/test.yml`](.github/workflows/test.yml)
+(`go test ./...` only). There is **no Makefile** — local and CI use the `go`
+tool directly. No Windows `.scr` packaging.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
