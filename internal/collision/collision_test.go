@@ -2,6 +2,7 @@ package collision
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	"maze/internal/maze"
@@ -129,5 +130,136 @@ func TestMoveWithCollisionZeroRadiusStopsAtPlane(t *testing.T) {
 	// East wall at x=1.
 	if got.X > 1.01 || got.X < 0.99 {
 		t.Fatalf("zero-radius stop: X=%v want ~1 (wall plane)", got.X)
+	}
+}
+
+// assertClearance checks min distance to any wall segment is ≥ radius − eps.
+func assertClearance(t *testing.T, g *maze.Grid, cs float32, p Vec2, radius, eps float32) {
+	t.Helper()
+	d := MinClearance(g, cs, p)
+	if d+eps < radius {
+		t.Fatalf("clearance %v < radius %v at pos=%+v (penetration %v)", d, radius, p, radius-d)
+	}
+}
+
+func TestEndpointSkirtNoPenetration(t *testing.T) {
+	// Two cells side by side with the shared vertical wall kept (sealed).
+	// Skirting the south endpoint of that wall: axis-only sweep lets X cross
+	// the midplane while Z is past the segment, then Z enters long-range with
+	// broken X clearance. Depenetration must keep dist ≥ r.
+	g := sealedGrid(2, 2)
+	// Open a path around the south side of the shared wall so we can approach
+	// the endpoint from cell (0,1) without other walls boxing us incorrectly.
+	// Shared wall: East of (0,0) / West of (1,0) at x=1, z∈[-1,1].
+	// Leave that wall; open south cells for approach room.
+	g.RemoveWall(0, 0, maze.South) // (0,0)↔(0,1)
+	g.RemoveWall(1, 0, maze.South) // (1,0)↔(1,1)
+	g.RemoveWall(0, 1, maze.East)  // open south of shared wall between (0,1)-(1,1)
+
+	const cs, r float32 = 2, 0.4
+	// South endpoint of shared wall is (1, 1). Start just south-west of it,
+	// still with clearance ≥ r (dist to endpoint and to other walls).
+	// Cell centers: (0,0)->(0,0), (0,1)->(0,2). Endpoint (1,1).
+	pos := Vec2{X: 0.55, Z: 1.45}
+	// dist to endpoint (1,1): hypot(0.45,0.45)≈0.636 > r
+	assertClearance(t, g, cs, pos, r, 1e-4)
+
+	// Diagonal: +X across wall plane, −Z toward segment interior.
+	got := MoveWithCollision(g, cs, pos, Vec2{X: 0.9, Z: -0.7}, r)
+	assertClearance(t, g, cs, got, r, 1e-3)
+}
+
+func TestCornerOrbitKeepsRadius(t *testing.T) {
+	// Walk around the inside of a sealed cell with many small diagonal steps
+	// that skim the NE corner (classic endpoint failure of pure axis clamp).
+	g := sealedGrid(1, 1)
+	const cs, r float32 = 2, 0.4
+	pos := Vec2{X: 0, Z: 0}
+	// Series of NE steps that push toward the corner (1,1) midplanes.
+	for i := 0; i < 80; i++ {
+		pos = MoveWithCollision(g, cs, pos, Vec2{X: 0.08, Z: 0.08}, r)
+		assertClearance(t, g, cs, pos, r, 1e-3)
+	}
+	// Should be parked near the NE corner clearance arc, not at (0.6,0.6) only.
+	if pos.X < 0.4 || pos.Z < 0.4 {
+		t.Fatalf("expected progress toward NE, got %+v", pos)
+	}
+}
+
+func TestReviewReproLargeDiagonalNearEndpoint(t *testing.T) {
+	// Review evidence sketch: large diagonal near a vertical wall endpoint.
+	// West wall of cell(1,10) at x=1, z∈[19,21] (cs=2).
+	g := sealedGrid(3, 12)
+	// Open a north-south corridor in column 1 for approach room; keep West(1,10).
+	for y := 0; y < 11; y++ {
+		g.RemoveWall(1, y, maze.South)
+	}
+	if !g.HasWall(1, 10, maze.West) {
+		t.Fatal("expected West wall at (1,10)")
+	}
+	const cs, r float32 = 2, 0.4
+	// before≈(1.96, 21.61) Δ≈(-1.26, -0.80) from review (may start slightly overlapping).
+	before := depenetrate(g, cs, Vec2{X: 1.96, Z: 21.61}, r)
+	assertClearance(t, g, cs, before, r, 1e-3)
+	after := MoveWithCollision(g, cs, before, Vec2{X: -1.26, Z: -0.80}, r)
+	assertClearance(t, g, cs, after, r, 1e-3)
+}
+
+func TestPlaySizedRandomWalkClearance(t *testing.T) {
+	// Stress: play defaults CellSize=2, speed=CellSize/MoveSeconds=4, 60 FPS → Δ≈0.067.
+	gen := maze.RecursiveBacktracker{}
+	g, err := gen.Generate(16, 16, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cs, r float32 = 2, 0.4
+	const step float32 = 4.0 / 60.0 // play-sized
+	pos := Vec2{X: float32(g.Start.X) * cs, Z: float32(g.Start.Y) * cs}
+	assertClearance(t, g, cs, pos, r, 1e-3)
+
+	rng := rand.New(rand.NewPCG(1, 2))
+	// 8-way unit directions (axis + diagonal).
+	dirs := []Vec2{
+		{1, 0}, {-1, 0}, {0, 1}, {0, -1},
+		{1, 1}, {1, -1}, {-1, 1}, {-1, -1},
+	}
+	const nSteps = 20000
+	minClear := float32(math.Inf(1))
+	for i := 0; i < nSteps; i++ {
+		d := dirs[rng.IntN(len(dirs))]
+		// Normalize diagonals.
+		if d.X != 0 && d.Z != 0 {
+			inv := float32(1 / math.Sqrt2)
+			d.X *= inv
+			d.Z *= inv
+		}
+		pos = MoveWithCollision(g, cs, pos, Vec2{X: d.X * step, Z: d.Z * step}, r)
+		c := MinClearance(g, cs, pos)
+		if c < minClear {
+			minClear = c
+		}
+		if c+1e-3 < r {
+			t.Fatalf("step %d: clearance %v < r=%v at %+v", i, c, r, pos)
+		}
+	}
+	if minClear+1e-3 < r {
+		t.Fatalf("min clearance over walk %v < r=%v", minClear, r)
+	}
+	t.Logf("random walk min clearance=%v (r=%v) after %d steps", minClear, r, nSteps)
+}
+
+func TestLargeDeltaCornerNoTunnel(t *testing.T) {
+	// Optional large-Δ stress: jump diagonally at a sealed-cell corner.
+	g := sealedGrid(1, 1)
+	const cs, r float32 = 2, 0.4
+	pos := Vec2{X: 0, Z: 0}
+	got := MoveWithCollision(g, cs, pos, Vec2{X: 3, Z: 3}, r)
+	assertClearance(t, g, cs, got, r, 1e-3)
+	// Must remain inside the cell clearance box (can't sit beyond midplanes + r on far side).
+	if got.X > 1+r || got.Z > 1+r {
+		t.Fatalf("large-Δ corner tunnel: %+v", got)
+	}
+	if got.X < -1-r || got.Z < -1-r {
+		t.Fatalf("large-Δ corner tunnel negative: %+v", got)
 	}
 }
