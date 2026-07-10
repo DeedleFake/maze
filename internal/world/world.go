@@ -1,0 +1,232 @@
+// Package world owns simulation state: maze grid, phases, wall height,
+// seed stream, and session orientation. Pure Go — no raylib.
+package world
+
+import (
+	"fmt"
+	"time"
+
+	"maze/internal/config"
+	"maze/internal/input"
+	"maze/internal/maze"
+)
+
+// Phase is the world lifecycle state machine.
+type Phase int
+
+const (
+	PhaseGenerating Phase = iota
+	PhaseRaisingWalls
+	PhaseRunning
+	PhaseInverting
+	PhaseLoweringWalls
+)
+
+// String returns a short name for HUD / debug.
+func (p Phase) String() string {
+	switch p {
+	case PhaseGenerating:
+		return "Generating"
+	case PhaseRaisingWalls:
+		return "RaisingWalls"
+	case PhaseRunning:
+		return "Running"
+	case PhaseInverting:
+		return "Inverting"
+	case PhaseLoweringWalls:
+		return "LoweringWalls"
+	default:
+		return fmt.Sprintf("Phase(%d)", int(p))
+	}
+}
+
+// Handedness is the wall-follow prefer-hand for the session.
+// Lives on World (not agents); survives maze regenerate.
+// agent.Handedness will alias or replace this when the agent package lands.
+type Handedness int
+
+const (
+	RightHand Handedness = iota
+	LeftHand
+)
+
+// defaultWallAnimSeconds is raise/lower duration (~1–1.5 s in design).
+const defaultWallAnimSeconds = 1.2
+
+// World is the single source of truth for maze simulation and session orientation.
+type World struct {
+	cfg config.Config
+	gen maze.Generator
+
+	grid *maze.Grid
+
+	phase      Phase
+	wallHeight float32 // 0..1 for wall Y-scale
+
+	// Seed stream: first maze uses sessionBaseSeed; regenerate uses base+mazeIndex.
+	sessionBaseSeed int64
+	mazeIndex       int64
+
+	// Session orientation — survives regenerate (tied together).
+	invert  bool
+	hand    Handedness
+	invertT float32 // 0..1 during PhaseInverting only (transient)
+
+	wallAnimSeconds float32
+}
+
+// New builds a World from cfg only (no assets / raylib).
+//
+// cfg must already be valid (e.g. from config.Load / config.Parse). New also
+// calls cfg.Validate and panics with "world: invalid config: …" if not, so
+// package tests and other direct callers fail loudly instead of at Generate.
+//
+// Seed 0 becomes time.Now().UnixNano() once for the session base (not per maze).
+// Eagerly generates the first maze and enters RaisingWalls at wall height 0.
+func New(cfg config.Config) *World {
+	if err := cfg.Validate(); err != nil {
+		panic(fmt.Sprintf("world: invalid config: %v", err))
+	}
+	base := cfg.Seed
+	if base == 0 {
+		base = time.Now().UnixNano()
+	}
+	w := &World{
+		cfg:             cfg,
+		gen:             maze.RecursiveBacktracker{},
+		phase:           PhaseGenerating,
+		wallHeight:      0,
+		sessionBaseSeed: base,
+		mazeIndex:       0,
+		invert:          false,
+		hand:            RightHand,
+		wallAnimSeconds: defaultWallAnimSeconds,
+	}
+	w.doGenerate()
+	w.phase = PhaseRaisingWalls
+	return w
+}
+
+// Update advances phase animations by dt seconds.
+// Input is accepted for API shape; agents/triggers arrive in later PRs.
+func (w *World) Update(dt float32, in input.State) {
+	_ = in
+	if dt < 0 {
+		dt = 0
+	}
+	switch w.phase {
+	case PhaseGenerating:
+		// Safety path: normal exit cycle generates inside stepLower before
+		// RaisingWalls (same as New). This branch only runs if phase is set
+		// to Generating without a matching grid (e.g. future callers).
+		if w.grid == nil || w.grid.Seed != w.currentSeed() {
+			w.doGenerate()
+		}
+		w.wallHeight = 0
+		w.phase = PhaseRaisingWalls
+	case PhaseRaisingWalls:
+		w.stepRaise(dt)
+	case PhaseRunning:
+		// Agents and prop triggers land in later PRs.
+	case PhaseInverting:
+		w.stepInvert(dt)
+	case PhaseLoweringWalls:
+		w.stepLower(dt)
+	}
+}
+
+// Maze returns the current grid (never nil after New).
+func (w *World) Maze() *maze.Grid { return w.grid }
+
+// Phase returns the current lifecycle phase.
+func (w *World) Phase() Phase { return w.phase }
+
+// WallHeight returns the wall Y-scale factor in [0, 1].
+func (w *World) WallHeight() float32 { return w.wallHeight }
+
+// Invert is the settled session upside-down flag (true after invert anim completes when upside-down).
+func (w *World) Invert() bool { return w.invert }
+
+// Hand is the session wall-follow hand (RightHand when not inverted).
+func (w *World) Hand() Handedness { return w.hand }
+
+// InvertT is 0..1 during Inverting; otherwise 0 or 1 matching settled Invert.
+func (w *World) InvertT() float32 {
+	if w.phase == PhaseInverting {
+		return w.invertT
+	}
+	if w.invert {
+		return 1
+	}
+	return 0
+}
+
+// CameraUp returns the camera up vector for render.
+// Settled: (0,±1,0) from Invert. During Inverting: intermediate up.
+// Progress is linear in invertT for scaffolding; smoothstep can land with
+// invert polish (design PR 10) without changing endpoints.
+func (w *World) CameraUp() (x, y, z float32) {
+	startY := float32(1)
+	if w.invert {
+		startY = -1
+	}
+	if w.phase == PhaseInverting {
+		// Linear: startY → -startY over invertT ∈ [0,1].
+		y := startY * (1 - 2*w.invertT)
+		return 0, y, 0
+	}
+	return 0, startY, 0
+}
+
+// SessionBaseSeed returns the fixed process seed used for the stream.
+func (w *World) SessionBaseSeed() int64 { return w.sessionBaseSeed }
+
+// MazeIndex is 0 for the first maze, incremented on each regenerate.
+func (w *World) MazeIndex() int64 { return w.mazeIndex }
+
+// BeginExit starts the exit cycle (LoweringWalls → generate → raise).
+// No-op unless phase is Running. Used by tests and later by exit triggers.
+func (w *World) BeginExit() {
+	if w.phase != PhaseRunning {
+		return
+	}
+	w.phase = PhaseLoweringWalls
+}
+
+// BeginInvert starts the invert animation. No-op unless phase is Running.
+// Used by tests and later by rock triggers.
+func (w *World) BeginInvert() {
+	if w.phase != PhaseRunning {
+		return
+	}
+	w.phase = PhaseInverting
+	w.invertT = 0
+}
+
+// SetSessionOrientation forces settled invert/hand (for tests).
+// When inverted, Hand is LeftHand; otherwise RightHand.
+func (w *World) SetSessionOrientation(invert bool) {
+	w.invert = invert
+	if invert {
+		w.hand = LeftHand
+	} else {
+		w.hand = RightHand
+	}
+	w.invertT = 0
+	if invert {
+		w.invertT = 1
+	}
+}
+
+func (w *World) currentSeed() int64 {
+	return w.sessionBaseSeed + w.mazeIndex
+}
+
+func (w *World) doGenerate() {
+	g, err := w.gen.Generate(w.cfg.Width, w.cfg.Height, w.currentSeed())
+	if err != nil {
+		// Config validation already clamps size; unexpected failure is a bug.
+		panic(fmt.Sprintf("world: generate: %v", err))
+	}
+	w.grid = g
+}
