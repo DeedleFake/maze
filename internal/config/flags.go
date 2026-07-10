@@ -1,16 +1,21 @@
 package config
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 )
 
 // applyFlags overlays CLI flags onto cfg. Unknown flags are errors.
+// -h / -help prints flag usage to stderr and returns flag.ErrHelp.
 func applyFlags(args []string, cfg *Config) error {
 	fs := flag.NewFlagSet("maze", flag.ContinueOnError)
-	fs.SetOutput(new(strings.Builder)) // silence default usage; we wrap errors
+	// Capture FlagSet chatter (usage, bad-flag messages); re-emit help to stderr.
+	var out strings.Builder
+	fs.SetOutput(&out)
 
 	fs.IntVar(&cfg.Width, "width", cfg.Width, "maze width in cells")
 	fs.IntVar(&cfg.Height, "height", cfg.Height, "maze height in cells")
@@ -42,6 +47,16 @@ func applyFlags(args []string, cfg *Config) error {
 	fs.StringVar(&quitOnInput, "quit-on-input", "", "quit on mouse/key input (true/false); default depends on mode+fullscreen")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			// Parse already wrote usage into out; print it for discovery.
+			if out.Len() == 0 {
+				fs.SetOutput(os.Stderr)
+				fs.Usage()
+			} else {
+				fmt.Fprint(os.Stderr, out.String())
+			}
+			return flag.ErrHelp
+		}
 		return fmt.Errorf("flags: %w", err)
 	}
 	if quitOnInput != "" {

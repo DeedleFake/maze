@@ -3,6 +3,8 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 
@@ -14,6 +16,10 @@ import (
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
+		// -h / -help already printed usage to stderr.
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
 		fmt.Fprintf(os.Stderr, "maze: %v\n", err)
 		os.Exit(2)
 	}

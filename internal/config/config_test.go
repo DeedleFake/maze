@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"flag"
 	"strings"
 	"testing"
 )
@@ -75,6 +77,38 @@ func TestInvalidSize(t *testing.T) {
 	}
 }
 
+func TestSizeBoundsInclusive(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{"width min 8", func(c *Config) { c.Width = MinMazeSize }},
+		{"width max 128", func(c *Config) { c.Width = MaxMazeSize }},
+		{"height min 8", func(c *Config) { c.Height = MinMazeSize }},
+		{"height max 128", func(c *Config) { c.Height = MaxMazeSize }},
+		{"both min", func(c *Config) { c.Width, c.Height = MinMazeSize, MinMazeSize }},
+		{"both max", func(c *Config) { c.Width, c.Height = MaxMazeSize, MaxMazeSize }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Defaults()
+			tc.mutate(&cfg)
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("Validate() = %v, want nil", err)
+			}
+		})
+	}
+
+	// Parse path also accepts inclusive endpoints.
+	cfg, err := Parse([]string{"-width", "8", "-height", "128"})
+	if err != nil {
+		t.Fatalf("Parse width=8 height=128: %v", err)
+	}
+	if cfg.Width != 8 || cfg.Height != 128 {
+		t.Errorf("size = %dx%d, want 8x128", cfg.Width, cfg.Height)
+	}
+}
+
 func TestParseFlags(t *testing.T) {
 	cfg, err := Parse([]string{
 		"-width", "24",
@@ -132,6 +166,16 @@ func TestParseInvalidMode(t *testing.T) {
 	_, err := Parse([]string{"-mode", "fly"})
 	if err == nil {
 		t.Fatal("expected error for mode fly")
+	}
+	if !strings.Contains(err.Error(), "mode") {
+		t.Errorf("error %q should mention mode", err)
+	}
+}
+
+func TestParseHelp(t *testing.T) {
+	_, err := Parse([]string{"-h"})
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("Parse(-h) = %v, want flag.ErrHelp", err)
 	}
 }
 
