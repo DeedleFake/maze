@@ -28,7 +28,6 @@ func (w *World) stepLower(dt float32) {
 		w.mazeIndex++
 		w.doGenerate()
 		w.respawnPlayer()
-		w.respawnRat()
 		w.phase = PhaseRaisingWalls
 	}
 }

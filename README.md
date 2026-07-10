@@ -29,8 +29,9 @@ Needed only when you run or build with `-tags=raylib` (not for default tests):
 
 ## Build tags
 
-Packages that import raylib (including `cmd/maze` and `internal/platform/rlinput`)
-use the build constraint `//go:build raylib`. Pure logic packages have no such tag.
+Packages that import raylib (including `cmd/maze`, `internal/platform/rlinput`,
+`internal/assets`, `internal/render`, `internal/ui`, and `internal/audio`) use
+the build constraint `//go:build raylib`. Pure logic packages have no such tag.
 
 | Command | What runs |
 |---------|-----------|
@@ -52,8 +53,14 @@ go fix ./...
 go build -tags=raylib -o maze ./cmd/maze
 go run -tags=raylib ./cmd/maze
 
-# Optional: modernize diagnostics via golangci-lint or gopls (not required)
-# golangci-lint run --enable-only=modernize ./...
+# Screensaver-like: auto + fullscreen (mouse/key quits; ESC always quits)
+go run -tags=raylib ./cmd/maze -fullscreen
+
+# Playable mode (WASD / arrows; no quit-on-mouse-move)
+go run -tags=raylib ./cmd/maze -mode play -map -compass
+
+# Mute SFX
+go run -tags=raylib ./cmd/maze -sound=false
 ```
 
 ### Idiom hygiene (`go fix` / modernize)
@@ -63,6 +70,38 @@ language and library idioms. Run `go fix ./...` periodically and before large
 refactors. Optionally surface the same class of suggestions via the
 [modernize](https://pkg.go.dev/golang.org/x/tools/go/analysis/passes/modernize)
 analyzer (golangci-lint or gopls) without auto-applying.
+
+## Features
+
+| Area | Behavior |
+|------|----------|
+| **Maze** | Perfect maze (recursive backtracker); seed stream on exit cycle |
+| **Auto agent** | Right-hand wall-follow; left-hand after invert; smooth move/turn |
+| **Exit cycle** | Smiley contact → walls lower → regenerate → raise; **invert persists** |
+| **Rocks** | Polyhedra; contact freezes motion, camera invert (floor/ceiling swap underfoot via `CameraUp` only) |
+| **Play / hybrid** | Continuous move + slide collision; hybrid takes over on first input |
+| **Map / HUD** | Optional 2D vector map and compass; FPS / debug phase line |
+| **Textures** | Classic recreated PNGs (brick, wood, asbestos tile, start/exit/rat/logo) |
+| **Sound** | Minimal SFX (footstep, turn, exit); **on by default**; `-sound=false` mutes |
+| **Quit policy** | ESC always; quit-on-input default **only** for auto+fullscreen |
+
+### Screensaver quit policy
+
+| Mode | Fullscreen | Mouse / key quit (default) |
+|------|------------|----------------------------|
+| `auto` | yes | **yes** (classic screensaver) |
+| `auto` | no | no (dev-friendly windowed) |
+| `play` / `hybrid` | either | **no** (so look/move work) |
+
+Override with `-quit-on-input true|false`. Window close always exits.
+
+### Fidelity notes
+
+- **Wall thickness** and single emission per undirected edge (brick **or** globe — no double draw / Z-fight).
+- Wall mesh **omits bottom faces** coplanar with the floor plane.
+- **Invert** rolls camera `Up` only; floor/ceiling textures stay on geometric planes.
+- Exit billboard uses alpha blend with depth-write off for the translucent smiley.
+- **No Windows `.scr` packaging** — normal desktop binary only.
 
 ## Textures
 
@@ -78,80 +117,48 @@ stay identical:
 `GenImage*` fallback. A pure test (`TestTextureTreesInSync`) fails if the two
 trees diverge.
 
-With `texture_set = "classic"` (default), the app prefers `assets/textures/` when
-that directory exists, otherwise embed + procedural. Set `texture_set` (or
-`-texture-set`) to another directory of the same PNG basenames to override.
-A missing override directory (or missing files inside it) is not a hard error:
-each texture falls back to embed, then procedural `GenImage*`.
+## Sounds
 
-## Configuration
+Minimal original-inspired WAV SFX (not a full soundtrack):
 
-Priority (**high → low**): **CLI flags** → optional **`maze.toml`** → built-in defaults.
+| File | When |
+|------|------|
+| `footstep.wav` | Auto move step starts; play mode enters a new cell |
+| `turn.wav` | Auto turn starts; play mode cardinal facing changes via turn keys |
+| `exit.wav` | Exit trigger (maze complete) |
 
-### Config file
+| Path | Role |
+|------|------|
+| `internal/audio/sounds/` | `//go:embed` sources |
+| `assets/sounds/` | Design/shipping layout; preferred at runtime when present |
 
-Optional TOML, looked up in order:
+`audio.Load(enabled, dir)` resolution: override dir → embed → silent no-op if
+missing. Mute with `-sound=false` (default is on). `TestSoundTreesInSync`
+keeps the dual trees identical.
 
-1. `./maze.toml` (process working directory)
-2. `$UserConfigDir/maze/maze.toml` (e.g. `~/.config/maze/maze.toml` on Linux)
+## Configuration (CLI highlights)
 
-Missing file is fine. Unknown keys are ignored; only set keys override defaults.
-`version` must be `1` when present. Copy the checked-in example to enable a
-local file (gitignored as `maze.toml`):
-
-```bash
-cp maze.example.toml maze.toml
+```text
+-width / -height     maze cells (default 16×16, range [8,128])
+-seed                0 = time-based once per process
+-mode                auto | play | hybrid
+-map -compass -fps   overlays
+-fullscreen -vsync
+-sound               default true; -sound=false mutes
+-quit-on-input       true|false; default depends on mode+fullscreen
+-texture-set         "classic" or directory path
+-mouse-look          capture mouse for play look
+-move-seconds / -turn-seconds / -invert-seconds
+-wall-thickness -fov -cell-size
+-rat -rocks -logos   prop toggles
 ```
-
-See [`maze.example.toml`](maze.example.toml) for the full key list.
-
-```toml
-version = 1
-width = 24
-height = 24
-mode = "play"
-show_map = true
-sound = true
-texture_set = "classic"   # or a directory path (no ".." escape)
-```
-
-### CLI flags
-
-```bash
-go run -tags=raylib ./cmd/maze -h   # full flag list
-
-# Examples
-go run -tags=raylib ./cmd/maze -width 24 -height 24 -seed 42 -mode play -map
-go run -tags=raylib ./cmd/maze -sound=false -fullscreen
-go run -tags=raylib ./cmd/maze -texture-set assets/textures
-go run -tags=raylib ./cmd/maze -width 32   # overrides width from maze.toml
-```
-
-| Flag | TOML key | Default | Notes |
-|------|----------|---------|--------|
-| `-width` / `-height` | `width` / `height` | 16 / 16 | Cells; valid **[8, 128]** |
-| `-seed` | `seed` | 0 | 0 = time-based once per process |
-| `-mode` | `mode` | `auto` | `auto` \| `play` \| `hybrid` |
-| `-map` / `-compass` / `-fps` | `show_map` / `show_compass` / `show_fps` | false | HUD toggles |
-| `-fullscreen` | `fullscreen` | false | |
-| `-vsync` | `vsync` | true | |
-| `-window-w` / `-window-h` | `window_w` / `window_h` | 1280 / 720 | Pixels |
-| `-texture-set` | `texture_set` | `classic` | Name or directory; paths cleaned, `..` rejected |
-| `-sound` | `sound` | true | Use `-sound=false` to mute |
-| `-quit-on-input` | `quit_on_input` | (mode+fullscreen) | Explicit true/false; default true only for auto+fullscreen |
-| `-cell-size` | `cell_size` | 2 | World units |
-| `-move-seconds` / `-turn-seconds` / `-invert-seconds` | same snake_case | 0.5 / 0.5 / 0.6 | Timing |
-| `-wall-thickness` | `wall_thickness` | 0.25 | World units |
-| `-fov` | `fov` | 60 | Degrees, (0, 180) |
-| `-mouse-look` / `-invert-mouse-y` | `mouse_look` / `invert_mouse_y` | false | Play mode |
-| `-rat` / `-rocks` / `-logos` | `rat` / `rocks` / `logos` | true | Prop toggles |
 
 ## Current status
 
-Black window titled **Maze**, ESC quits. The raylib build loads and unloads the
-texture set after `InitWindow` (nothing drawn with them yet). Config supports
-CLI flags and optional `maze.toml`. Logic packages and maze generation land in
-follow-up work.
+Playable recreation of the classic 3D Maze loop: generate → raise walls →
+auto-solve or play → exit regenerate (invert-aware), rocks, map HUD, minimal
+SFX, and screensaver quit-on-input. Ship as a normal desktop binary (not
+`.scr`).
 
 ## License
 

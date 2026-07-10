@@ -43,6 +43,7 @@ func (w *World) checkTriggers() {
 // fireExit snaps the agent and starts the exit cycle (LoweringWalls → regen → raise).
 // Session Invert/Hand are preserved across regenerate (see stepLower).
 func (w *World) fireExit() {
+	w.events.ExitReached = true
 	w.player.Snap()
 	w.BeginExit()
 }

@@ -9,9 +9,12 @@ import (
 	"os"
 
 	"maze/internal/assets"
+	"maze/internal/audio"
 	"maze/internal/config"
+	"maze/internal/input"
 	"maze/internal/platform/rlinput"
 	"maze/internal/render"
+	"maze/internal/ui"
 	"maze/internal/world"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
@@ -50,12 +53,15 @@ func main() {
 		rl.DisableCursor()
 	}
 
-	res, err := assets.Load(textureDir())
+	res, err := assets.Load(textureDir(cfg))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "maze: assets: %v\n", err)
 		os.Exit(1)
 	}
 	defer res.Unload()
+
+	sfx := audio.Load(cfg.Sound, soundDir())
+	defer sfx.Unload()
 
 	w := world.New(cfg)
 
@@ -67,25 +73,37 @@ func main() {
 	poly := render.LoadPolyhedra()
 	defer poly.Unload()
 
+	// Quit-on-input default: auto+fullscreen only (EffectiveQuitOnInput).
+	// Play / hybrid defaults off; ESC and window close always quit.
 	quitOnInput := cfg.EffectiveQuitOnInput()
+	showMap := cfg.ShowMap
+	hudOpts := ui.OptionsFromConfig(cfg)
 
 	for !rl.WindowShouldClose() {
 		dt := rl.GetFrameTime()
 		in := rlinput.Sample()
 
-		// Quit: ESC always; classic screensaver quit-on-input when effective
-		// (default: auto+fullscreen only — off in play / hybrid-after-takeover
-		// is enforced by EffectiveQuitOnInput for mode play; hybrid still uses
-		// mode string hybrid so quit-on-input stays off unless auto+fullscreen).
-		if in.Quit {
+		if shouldQuit(quitOnInput, in) {
 			break
 		}
-		if quitOnInput && (in.AnyKey || in.MouseMoved) {
-			break
+		if in.ToggleMap {
+			showMap = !showMap
 		}
 
 		prevSeed := w.Maze().Seed
 		w.Update(dt, in)
+
+		// Minimal SFX: footstep / turn / exit (no-op when muted or missing).
+		ev := w.Events()
+		if ev.MoveStarted {
+			sfx.PlayMove()
+		}
+		if ev.TurnStarted {
+			sfx.PlayTurn()
+		}
+		if ev.ExitReached {
+			sfx.PlayExit()
+		}
 
 		if w.Maze().Seed != prevSeed {
 			models.Unload()
@@ -94,7 +112,6 @@ func main() {
 
 		// Camera follows the player pose; Up from session orientation
 		// (CameraUp eases during Inverting; textures stay on geometric planes).
-		// Invert-aware mouse look is camera-only: same yaw in maze plane.
 		snap := w.Player()
 		pose := render.Pose{
 			X:   snap.WorldPos.X,
@@ -108,24 +125,49 @@ func main() {
 		rl.ClearBackground(rl.Black)
 		render.Draw(w, res, models, poly, cam)
 
-		// Debug HUD (phase / wall height) until ui package lands.
-		mode := cfg.ControlMode
-		if w.Playing() {
-			mode = mode + "/play"
+		// 2D overlays after EndMode3D (map + HUD/compass).
+		if showMap {
+			render.DrawMapOverlay(w, 0) // 0 → default ~200px top-right
 		}
-		line := fmt.Sprintf("phase=%s  wall=%.2f  seed=%d  invert=%v  cell=%d,%d  %s",
-			w.Phase(), w.WallHeight(), w.Maze().Seed, w.Invert(),
-			snap.CellX, snap.CellY, mode)
-		rl.DrawText(line, 16, 16, 20, rl.RayWhite)
-		if cfg.ShowFPS {
-			rl.DrawFPS(int32(cfg.WindowW)-100, 16)
-		}
+		// Show play/hybrid mode in debug when applicable.
+		hudOpts.ShowDebug = true
+		ui.Draw(w, cfg, hudOpts)
+
 		rl.EndDrawing()
 	}
 }
 
-func textureDir() string {
+// shouldQuit implements the screensaver quit policy:
+//   - ESC (in.Quit) always quits
+//   - When quitOnInput (default: auto+fullscreen): any key or mouse move quits
+//   - Play mode leaves quitOnInput false by default so look/move do not exit
+func shouldQuit(quitOnInput bool, in input.State) bool {
+	if in.Quit {
+		return true
+	}
+	if quitOnInput && (in.AnyKey || in.MouseMoved) {
+		return true
+	}
+	return false
+}
+
+func textureDir(cfg config.Config) string {
+	// Prefer explicit TextureSet directory when not "classic".
+	if cfg.TextureSet != "" && cfg.TextureSet != "classic" {
+		if st, err := os.Stat(cfg.TextureSet); err == nil && st.IsDir() {
+			return cfg.TextureSet
+		}
+	}
 	const dir = "assets/textures"
+	st, err := os.Stat(dir)
+	if err == nil && st.IsDir() {
+		return dir
+	}
+	return ""
+}
+
+func soundDir() string {
+	const dir = "assets/sounds"
 	st, err := os.Stat(dir)
 	if err == nil && st.IsDir() {
 		return dir
