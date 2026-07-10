@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"maze/internal/config"
+	"maze/internal/assets"
 	"maze/internal/input"
 	"maze/internal/world"
 
@@ -41,6 +42,12 @@ func main() {
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
 
+	res, err := assets.Load(textureDir())
+	if err != nil {
+		return err
+	}
+	defer res.Unload()
+
 	w := world.New(cfg)
 
 	// WindowShouldClose is true on the window close button and on ESC
@@ -62,4 +69,14 @@ func main() {
 		}
 		rl.EndDrawing()
 	}
+}
+
+
+func textureDir() string {
+	const dir = "assets/textures"
+	st, err := os.Stat(dir)
+	if err == nil && st.IsDir() {
+		return dir
+	}
+	return ""
 }
