@@ -980,3 +980,75 @@ func TestPlayMouseLookYaws(t *testing.T) {
 		t.Fatalf("mouse look right should decrease yaw: %v → %v", yaw0, yaw1)
 	}
 }
+
+func TestFrameEventsMoveAndTurn(t *testing.T) {
+	w := New(testCfg(42))
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	// Force Idle then let wall-follow decide a move or turn.
+	w.player.Snap()
+	// Drain any prior events.
+	_ = w.Events()
+
+	// Step with tiny dt so we start an action without completing it.
+	w.Update(1e-4, input.State{})
+	ev := w.Events()
+	if !ev.MoveStarted && !ev.TurnStarted {
+		t.Fatalf("expected MoveStarted or TurnStarted from wall-follow decide; phase=%v ev=%+v",
+			w.player.Phase, ev)
+	}
+	if ev.ExitReached {
+		t.Fatal("unexpected ExitReached")
+	}
+
+	// Next Update clears previous one-shot flags unless a new action starts.
+	// Complete any in-progress action without starting the next decide path mid-frame:
+	// large dt finishes move/turn; if still Idle after, may start another.
+	for i := 0; i < 5 && (w.player.Phase == agent.Moving || w.player.Phase == agent.Turning); i++ {
+		w.Update(1.0, input.State{})
+	}
+}
+
+func TestFrameEventsExitReached(t *testing.T) {
+	w := New(testCfg(17))
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	g := w.Maze()
+	w.player.CellX, w.player.CellY = g.Exit.X, g.Exit.Y
+	w.player.Snap()
+	w.Update(0, input.State{})
+	ev := w.Events()
+	if !ev.ExitReached {
+		t.Fatalf("want ExitReached when Idle on Exit; phase=%s ev=%+v", w.Phase(), ev)
+	}
+	if w.Phase() != PhaseLoweringWalls {
+		t.Fatalf("phase=%s want LoweringWalls", w.Phase())
+	}
+}
+
+func TestFrameEventsPlayCellChange(t *testing.T) {
+	cfg := testCfg(42)
+	cfg.ControlMode = config.ModePlay
+	cfg.MoveSeconds = 0.05 // fast so we cross a cell quickly
+	w := New(cfg)
+	w.wallAnimSeconds = 0.1
+	advanceToRunning(t, w, 20)
+
+	// Move forward for a while; at least one cell change should fire MoveStarted.
+	sawMove := false
+	for i := 0; i < 120; i++ {
+		w.Update(0.016, input.State{Forward: true})
+		if w.Events().MoveStarted {
+			sawMove = true
+			break
+		}
+		if w.Phase() != PhaseRunning {
+			break
+		}
+	}
+	if !sawMove {
+		t.Fatal("play forward should emit MoveStarted on cell change")
+	}
+}

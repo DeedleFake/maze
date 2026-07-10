@@ -214,6 +214,14 @@ func TestEffectiveQuitOnInput(t *testing.T) {
 			t.Error("want false for play")
 		}
 	})
+	t.Run("nil hybrid fullscreen", func(t *testing.T) {
+		cfg := Defaults()
+		cfg.ControlMode = ModeHybrid
+		cfg.Fullscreen = true
+		if cfg.EffectiveQuitOnInput() {
+			t.Error("want false for hybrid (play-friendly after takeover)")
+		}
+	})
 	t.Run("explicit override", func(t *testing.T) {
 		cfg := Defaults()
 		cfg.ControlMode = ModePlay

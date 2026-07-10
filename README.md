@@ -29,8 +29,9 @@ Needed only when you run or build with `-tags=raylib` (not for default tests):
 
 ## Build tags
 
-Packages that import raylib (including `cmd/maze` and `internal/platform/rlinput`)
-use the build constraint `//go:build raylib`. Pure logic packages have no such tag.
+Packages that import raylib (including `cmd/maze`, `internal/platform/rlinput`,
+`internal/assets`, `internal/render`, `internal/ui`, and `internal/audio`) use
+the build constraint `//go:build raylib`. Pure logic packages have no such tag.
 
 | Command | What runs |
 |---------|-----------|
@@ -52,8 +53,14 @@ go fix ./...
 go build -tags=raylib -o maze ./cmd/maze
 go run -tags=raylib ./cmd/maze
 
-# Optional: modernize diagnostics via golangci-lint or gopls (not required)
-# golangci-lint run --enable-only=modernize ./...
+# Screensaver-like: auto + fullscreen (mouse/key quits; ESC always quits)
+go run -tags=raylib ./cmd/maze -fullscreen
+
+# Playable mode (WASD / arrows; no quit-on-mouse-move)
+go run -tags=raylib ./cmd/maze -mode play -map -compass
+
+# Mute SFX
+go run -tags=raylib ./cmd/maze -sound=false
 ```
 
 ### Idiom hygiene (`go fix` / modernize)
@@ -63,6 +70,38 @@ language and library idioms. Run `go fix ./...` periodically and before large
 refactors. Optionally surface the same class of suggestions via the
 [modernize](https://pkg.go.dev/golang.org/x/tools/go/analysis/passes/modernize)
 analyzer (golangci-lint or gopls) without auto-applying.
+
+## Features
+
+| Area | Behavior |
+|------|----------|
+| **Maze** | Perfect maze (recursive backtracker); seed stream on exit cycle |
+| **Auto agent** | Right-hand wall-follow; left-hand after invert; smooth move/turn |
+| **Exit cycle** | Smiley contact → walls lower → regenerate → raise; **invert persists** |
+| **Rocks** | Polyhedra; contact freezes motion, camera invert (floor/ceiling swap underfoot via `CameraUp` only) |
+| **Play / hybrid** | Continuous move + slide collision; hybrid takes over on first input |
+| **Map / HUD** | Optional 2D vector map and compass; FPS / debug phase line |
+| **Textures** | Classic recreated PNGs (brick, wood, asbestos tile, start/exit/rat/logo) |
+| **Sound** | Minimal SFX (footstep, turn, exit); **on by default**; `-sound=false` mutes |
+| **Quit policy** | ESC always; quit-on-input default **only** for auto+fullscreen |
+
+### Screensaver quit policy
+
+| Mode | Fullscreen | Mouse / key quit (default) |
+|------|------------|----------------------------|
+| `auto` | yes | **yes** (classic screensaver) |
+| `auto` | no | no (dev-friendly windowed) |
+| `play` / `hybrid` | either | **no** (so look/move work) |
+
+Override with `-quit-on-input true|false`. Window close always exits.
+
+### Fidelity notes
+
+- **Wall thickness** and single emission per undirected edge (brick **or** globe — no double draw / Z-fight).
+- Wall mesh **omits bottom faces** coplanar with the floor plane.
+- **Invert** rolls camera `Up` only; floor/ceiling textures stay on geometric planes.
+- Exit billboard uses alpha blend with depth-write off for the translucent smiley.
+- **No Windows `.scr` packaging** — normal desktop binary only.
 
 ## Textures
 
@@ -78,11 +117,48 @@ stay identical:
 `GenImage*` fallback. A pure test (`TestTextureTreesInSync`) fails if the two
 trees diverge.
 
+## Sounds
+
+Minimal original-inspired WAV SFX (not a full soundtrack):
+
+| File | When |
+|------|------|
+| `footstep.wav` | Auto move step starts; play mode enters a new cell |
+| `turn.wav` | Auto turn starts; play mode cardinal facing changes via turn keys |
+| `exit.wav` | Exit trigger (maze complete) |
+
+| Path | Role |
+|------|------|
+| `internal/audio/sounds/` | `//go:embed` sources |
+| `assets/sounds/` | Design/shipping layout; preferred at runtime when present |
+
+`audio.Load(enabled, dir)` resolution: override dir → embed → silent no-op if
+missing. Mute with `-sound=false` (default is on). `TestSoundTreesInSync`
+keeps the dual trees identical.
+
+## Configuration (CLI highlights)
+
+```text
+-width / -height     maze cells (default 16×16, range [8,128])
+-seed                0 = time-based once per process
+-mode                auto | play | hybrid
+-map -compass -fps   overlays
+-fullscreen -vsync
+-sound               default true; -sound=false mutes
+-quit-on-input       true|false; default depends on mode+fullscreen
+-texture-set         "classic" or directory path
+-mouse-look          capture mouse for play look
+-move-seconds / -turn-seconds / -invert-seconds
+-wall-thickness -fov -cell-size
+-rat -rocks -logos   prop toggles
+```
+
 ## Current status
 
-Black window titled **Maze**, ESC quits. The raylib build loads and unloads the
-classic texture set after `InitWindow` (nothing drawn with them yet). Logic
-packages and maze generation land in follow-up work.
+Playable recreation of the classic 3D Maze loop: generate → raise walls →
+auto-solve or play → exit regenerate (invert-aware), rocks, map HUD, minimal
+SFX, and screensaver quit-on-input. Ship as a normal desktop binary (not
+`.scr`).
 
 ## License
 

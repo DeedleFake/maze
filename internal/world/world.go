@@ -87,6 +87,18 @@ type World struct {
 	props []Prop
 
 	wallAnimSeconds float32
+
+	// events are one-shot signals from the last Update (audio / UI).
+	// Cleared at the start of each Update.
+	events FrameEvents
+}
+
+// FrameEvents are one-shot signals from the last World.Update for audio/UI.
+// Zero value means nothing happened this frame.
+type FrameEvents struct {
+	MoveStarted bool // auto step started, or play mode entered a new cell
+	TurnStarted bool // auto turn started, or play facing snapped to a new cardinal
+	ExitReached bool // exit prop trigger fired (begin lower/regenerate cycle)
 }
 
 // New builds a World from cfg only (no assets / raylib).
@@ -125,7 +137,9 @@ func New(cfg config.Config) *World {
 
 // Update advances phase animations and the player agent by dt seconds.
 // in drives play/hybrid control; auto mode ignores movement keys.
+// FrameEvents are reset each call; read via Events() after Update.
 func (w *World) Update(dt float32, in input.State) {
+	w.events = FrameEvents{}
 	if dt < 0 {
 		dt = 0
 	}
@@ -183,7 +197,17 @@ func (w *World) stepRunning(dt float32, in input.State) {
 			return
 		}
 	}
+	prevPhase := w.player.Phase
 	w.player.Update(dt, w.grid, w.hand)
+	// SFX hooks: fire when wall-follow begins a move or turn from Idle.
+	if prevPhase == agent.Idle {
+		switch w.player.Phase {
+		case agent.Moving:
+			w.events.MoveStarted = true
+		case agent.Turning:
+			w.events.TurnStarted = true
+		}
+	}
 	w.checkTriggers() // arrival: became Idle on prop this tick
 }
 
@@ -194,9 +218,21 @@ func (w *World) stepPlay(dt float32, in input.State) {
 	if w.phase != PhaseRunning {
 		return
 	}
+	prevCX, prevCY := w.player.CellX, w.player.CellY
+	prevFacing := w.player.Facing
 	w.player.UpdatePlay(dt, w.grid, in, w.cfg.MouseLook, w.cfg.InvertMouseY)
+	if w.player.CellX != prevCX || w.player.CellY != prevCY {
+		w.events.MoveStarted = true
+	}
+	// Cardinal facing change while using turn keys (not free mouse look).
+	if w.player.Facing != prevFacing && (in.TurnLeft || in.TurnRight) {
+		w.events.TurnStarted = true
+	}
 	w.checkTriggers()
 }
+
+// Events returns one-shot signals from the last Update (move/turn/exit).
+func (w *World) Events() FrameEvents { return w.events }
 
 // respawnPlayer places the auto agent at maze Start facing an open passage.
 func (w *World) respawnPlayer() {

@@ -9,7 +9,9 @@ import (
 	"os"
 
 	"maze/internal/assets"
+	"maze/internal/audio"
 	"maze/internal/config"
+	"maze/internal/input"
 	"maze/internal/platform/rlinput"
 	"maze/internal/render"
 	"maze/internal/ui"
@@ -58,6 +60,9 @@ func main() {
 	}
 	defer res.Unload()
 
+	sfx := audio.Load(cfg.Sound, soundDir())
+	defer sfx.Unload()
+
 	w := world.New(cfg)
 
 	// Build static maze meshes once; rebuild only when maze seed changes.
@@ -68,6 +73,8 @@ func main() {
 	poly := render.LoadPolyhedra()
 	defer poly.Unload()
 
+	// Quit-on-input default: auto+fullscreen only (EffectiveQuitOnInput).
+	// Play / hybrid defaults off; ESC and window close always quit.
 	quitOnInput := cfg.EffectiveQuitOnInput()
 	showMap := cfg.ShowMap
 	hudOpts := ui.OptionsFromConfig(cfg)
@@ -76,12 +83,7 @@ func main() {
 		dt := rl.GetFrameTime()
 		in := rlinput.Sample()
 
-		// Quit: ESC always; classic screensaver quit-on-input when effective
-		// (default: auto+fullscreen only — off in play).
-		if in.Quit {
-			break
-		}
-		if quitOnInput && (in.AnyKey || in.MouseMoved) {
+		if shouldQuit(quitOnInput, in) {
 			break
 		}
 		if in.ToggleMap {
@@ -90,6 +92,18 @@ func main() {
 
 		prevSeed := w.Maze().Seed
 		w.Update(dt, in)
+
+		// Minimal SFX: footstep / turn / exit (no-op when muted or missing).
+		ev := w.Events()
+		if ev.MoveStarted {
+			sfx.PlayMove()
+		}
+		if ev.TurnStarted {
+			sfx.PlayTurn()
+		}
+		if ev.ExitReached {
+			sfx.PlayExit()
+		}
 
 		if w.Maze().Seed != prevSeed {
 			models.Unload()
@@ -123,6 +137,20 @@ func main() {
 	}
 }
 
+// shouldQuit implements the screensaver quit policy:
+//   - ESC (in.Quit) always quits
+//   - When quitOnInput (default: auto+fullscreen): any key or mouse move quits
+//   - Play mode leaves quitOnInput false by default so look/move do not exit
+func shouldQuit(quitOnInput bool, in input.State) bool {
+	if in.Quit {
+		return true
+	}
+	if quitOnInput && (in.AnyKey || in.MouseMoved) {
+		return true
+	}
+	return false
+}
+
 func textureDir(cfg config.Config) string {
 	// Prefer explicit TextureSet directory when not "classic".
 	if cfg.TextureSet != "" && cfg.TextureSet != "classic" {
@@ -131,6 +159,15 @@ func textureDir(cfg config.Config) string {
 		}
 	}
 	const dir = "assets/textures"
+	st, err := os.Stat(dir)
+	if err == nil && st.IsDir() {
+		return dir
+	}
+	return ""
+}
+
+func soundDir() string {
+	const dir = "assets/sounds"
 	st, err := os.Stat(dir)
 	if err == nil && st.IsDir() {
 		return dir
